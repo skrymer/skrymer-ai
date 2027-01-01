@@ -5,8 +5,7 @@
  *   node scratch-copy.mjs
  *
  * The copy, from the repo's top, holds what git tracks and what it would track, as it stands now,
- * and nothing git ignores: a whole `cp -r` of a repo with its installs and builds fills a small
- * `/tmp`. Beside each copied `package.json` it makes a `node_modules` of its own whose packages
+ * and nothing git ignores: a whole `cp -r` of a repo with its installs and builds fills a disk. Beside each copied `package.json` it makes a `node_modules` of its own whose packages
  * link the installed ones, so tests run with no install. Only the packages, `.bin` and pnpm's `.pnpm`
  * are links. The installer's own files are copied, and any other dot-folder is left out, as a run
  * writes there: Vitest's `.vite/`, or `.tmp/` when a tsconfig keeps its build info in it. So a run in
@@ -19,10 +18,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { workingCopy } from './working-copy.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 
@@ -38,7 +37,7 @@ function main(projectDir) {
   const top = realpathSync(found.stdout.trim())
   const listed = git('-C', top, 'ls-files', '-co', '--exclude-standard', '-z')
   if (listed.status !== 0) throw new Stop(`git ls-files: ${listed.stderr.trim().split('\n').at(-1)}`)
-  const copy = mkdtempSync(join(realpathSync(tmpdir()), 'skrymer-ai-scratch-'))
+  const copy = realpathSync(workingCopy('skrymer-ai-scratch-'))
   const unread = []
   try {
     const paths = [...new Set(listed.stdout.split('\0').filter(Boolean))]

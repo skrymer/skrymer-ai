@@ -37,8 +37,8 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { briefHash } from './brief.mjs'
 import { inside, isTddGated, loadConfig, loadConfigFor, requiredSkills } from './config.mjs'
@@ -46,6 +46,8 @@ import { decisionsIn, readDecisions, unmetIn } from './decisions.mjs'
 import { eventsFile, readEvents } from './events.mjs'
 import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
+import { criteriaById, ofLevel } from './criterion-levels.mjs'
+import { trusted } from './issue-text.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
 import { BRANCH_RULE } from './session-ledger.mjs'
 import { unreviewed } from './unreviewed.mjs'
@@ -312,7 +314,7 @@ async function requiredArtifacts({ projectDir, issue, common, events, gates, aud
   const branch = events.findLast(({ type }) => type === 'sign-off-plan')?.branch
   if (unmet.length) {
     const pr = branch ? openPullRequest(projectDir, branch) : null
-    const unnamed = pr === null ? [] : unmet.filter(({ criterion }) => !new RegExp(`${criterion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(pr))
+    const unnamed = pr === null ? [] : unmet.filter(({ criterion }) => !names(pr, criterion))
     parts.push(pr === null ? `the criteria left unmet (${unmet.map(({ criterion }) => criterion).join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a criterion left unmet' : 'the PR, which names each criterion left unmet')
     for (const { criterion, id, leftTo } of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't say that ${criterion} is left unmet`, evidence: [`${id}, left to ${leftTo}, in ${decisionsIn(common, issue)}`] })
   }
@@ -323,6 +325,13 @@ async function requiredArtifacts({ projectDir, issue, common, events, gates, aud
     parts.push(pr === null ? `the source files changed since the last code review (${unread.join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a source file changed since the last code review' : 'the PR, which names each source file changed since the last code review')
     for (const file of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't say that ${file} changed after the last code review`, evidence: [`pack-lint.mjs --final lists it`] })
   }
+  const low = issueFile && existsSync(resolve(projectDir, issueFile)) ? ofLevel(criteriaById(projectDir, trusted(readFileSync(resolve(projectDir, issueFile), 'utf8')).text, issueFile), 'low').map(([id]) => id) : []
+  if (low.length) {
+    const pr = branch ? openPullRequest(projectDir, branch) : null
+    const unnamed = pr === null ? [] : low.filter((id) => !names(pr, id))
+    parts.push(pr === null ? `the criteria marked low (${low.join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a criterion marked low' : 'the PR, which lists each criterion marked low')
+    for (const id of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't list ${id}, which is marked low`, evidence: ['pack-lint.mjs --final lists it'] })
+  }
   const retros = agents.filter(({ type }) => core(type) === 'retro-miner')
   if (!retros.length) parts.push(audit ? 'the retro pending' : 'the retro not due')
   else {
@@ -332,6 +341,9 @@ async function requiredArtifacts({ projectDir, issue, common, events, gates, aud
   }
   return { line: `required artifacts: ${parts.join('; ')}\n`, deviations }
 }
+
+/** Whether the text [pr] names the [criterion] by its id, and not another whose id begins with it. */
+const names = (pr, criterion) => new RegExp(`${criterion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(pr)
 
 /** What the running sign-off changed since its last code review, or null where there was none or the branch can't be measured. */
 async function sinceReview(projectDir) {

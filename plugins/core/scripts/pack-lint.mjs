@@ -83,7 +83,8 @@
  * never its text, so rework is counted across issues from what the sign-off already runs.
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  *
- * With `--final` a clean lint of a running sign-off also prints each source file changed since the last code review (unreviewed.mjs).
+ * With `--final` a clean lint of a running sign-off also prints each source file changed since the last code review (unreviewed.mjs),
+ * and one given the issue each criterion the user marked low. A decision may file a finding on those alone, and never a behaviour the ledger calls MISSING.
  *
  * In a running sign-off each lint first copies the pack and the issue's text into the git dir (pack-copy.mjs), a failing
  * one too, and `--no-log` copies nothing. A pack with fewer rows than its copy leaves the copy alone, unless `--replace-copy`.
@@ -98,7 +99,7 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
-import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, sameWords, standingAnswers, unmetIn } from './decisions.mjs'
+import { ANSWER, APPLIED, appliedAnswers, decisionProblems, decisionsFile, filedOnLow, misnamed, OUTCOME, publishedAt, publishedState, readDecisions, runningSince, sameWords, STANDING, standingAnswers, unmetIn } from './decisions.mjs'
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { criterionOf, ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
@@ -112,6 +113,7 @@ import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { unreviewed } from './unreviewed.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
+import { criteriaById, judgedRows, ofLevel } from './criterion-levels.mjs'
 import { agentsOwnIn, byIssue, criteriaIn, flat, forged, straight, trusted } from './issue-text.mjs'
 
 export { cells, RESOLUTIONS, Stop, tableUnder }
@@ -325,7 +327,12 @@ async function main(args, projectDir) {
   if (values.final) problems.push(...unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }))
   if (values.final) problems.push(...unprovenVerdicts(projectDir, rows, issueText))
   const unmet = values.final ? unmetIn(decisions) : []
-  const asked = unmet.length && issueText ? criteriaById(projectDir, issueText) : new Map()
+  const asked = issueText ? criteriaById(projectDir, issueText, values.issue) : new Map()
+  const low = ofLevel(asked, 'low')
+  // An earlier sign-off of the feature may have filed its findings in an issue of its own.
+  const filed = filedOnLow(decisions)
+  const now = filed.filter(({ id }) => !(published[id] && (since === null || Date.parse(published[id].at) < since)))
+  problems.push(...misfiled(now, new Set(low.map(([id]) => id)), Boolean(issueText)), ...undelivered(now, { asked, reports, rows }))
   if (!issueText) problems.push(...[...new Set(unmet.map(({ id }) => id))].map((id) => `${id}: the criteria it leaves unmet are checked against the issue's text; lint with --issue <file>.`))
   else for (const { criterion, id } of unmet) if (!asked.has(criterion)) problems.push(`${id}: leaves ${criterion} unmet, which is no criterion of ${values.issue}. ${asked.size ? `They are ${[...asked.keys()].join(', ')}.` : 'None can be read there: save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.'}`)
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
@@ -337,19 +344,55 @@ async function main(args, projectDir) {
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     const unread = values.final && base ? await unreviewed(projectDir) : null
     if (unread) process.stdout.write(`changed since the last code review, for the report and the PR to name: ${unread.source.join(', ') || 'none'}\n`)
-    if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion)} (${id}, left to ${leftTo})`).join('\n')}\n`)
+    if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion).words} (${id}, left to ${leftTo})`).join('\n')}\n`)
+    if (values.final && low.length) process.stdout.write(`marked low, for the report and the PR to list, each by its id:\n${low.map(([id, { words }]) => [`- ${id}: ${words}`, ...lacking(id, { asked, reports, filed, rows })].join('\n  ')).join('\n')}\n`)
     return
   }
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
 }
 
-/** The words of each criterion of the issues the branch signs off, by its id, from their [issueText]. */
-function criteriaById(projectDir, issueText) {
-  const parts = byIssue(issueText)
-  const named = (issueAt(projectDir)?.issues ?? []).map(String)
-  const issues = named.length ? named : [...parts.keys()]
-  return new Map(issues.flatMap((issue) => criteriaIn(parts.get(issue) ?? (issues.length === 1 ? issueText : '')).map((line, i) => [`AC-${issue}.${i + 1}`, flat(line).replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').trim()])))
+/** What is wrong with the decisions that [filed] a finding on criteria marked [low], the issue being [read] or not. */
+function misfiled(filed, low, read) {
+  if (!filed.length) return []
+  if (!read) return [`${filed.map(({ id }) => id).join(', ')}: the low criteria it names are checked against the issue's text; lint with --issue <file>.`]
+  const problems = filed.flatMap(({ id, criteria }) => {
+    const other = criteria.filter((each) => !low.has(each))
+    return other.length ? [`${id}: files its finding on ${other.join(', ')}, which the user didn't mark low. Fix it, or name the low criteria it is about.`] : []
+  })
+  const issues = [...new Set(filed.map(({ leftTo }) => leftTo))]
+  if (issues.length > 1) problems.push(`${filed.map(({ id }) => id).join(', ')}: file findings on low criteria in ${issues.join(' and ')}. All of one sign-off's go in one issue, so the user reads them together.`)
+  return problems
+}
+
+/**
+ * The decisions that [filed] a finding of an acceptance ledger's on a behaviour its report calls MISSING: the rows the finding names, or,
+ * where it names none, those of the low criteria it was filed on. A row whose test proved nothing reads MET there, so it is none of these.
+ */
+function undelivered(filed, { asked, reports, rows }) {
+  return filed.flatMap(({ id, criteria }) =>
+    rows.filter(({ agent, resolution }) => reports.get(agent) && LOGGED.exec(resolution)?.[1] === id).flatMap((row) => {
+      const judged = judgedRows(reports.get(row.agent), asked)
+      const named = judged.filter((each) => new RegExp(String.raw`(?<![\w-])${each.id.replace('.', '\\.')}(?!\w|\.\w)`).test(row.finding))
+      const missing = (named.length ? named : judged.filter(({ criterion }) => criteria.includes(criterion))).filter(({ verdict }) => /^\W*missing\b/i.test(verdict))
+      return missing.length ? [`${id}: files ${row.id}, and the ledger calls ${missing.map((each) => each.id).join(' and ')} MISSING. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test. Fix it, and take the decision out with decisions.mjs drop ${id}.${named.length ? '' : ' If the finding is of another row, name that row\'s id in it.'}`] : []
+    })
+  )
+}
+
+/** What the close says beside the low criterion [id], of those [asked]: its behaviours with no test, by the last ledger that judged it, and the findings [filed] on it. */
+function lacking(id, { asked, reports, filed, rows }) {
+  const judged = [...reports.values()].filter(Boolean).map((report) => judgedRows(report, asked).filter(({ criterion }) => criterion === id)).findLast((mine) => mine.length) ?? []
+  const untested = judged.flatMap(({ words, verdict }) => {
+    const how = /^\**MET \(((?:unpinned|probe): .+)\)\**$/.exec(verdict)?.[1]
+    return how ? [`"${unquote(words).replace(/^"(.*)"$/, '$1')}" (${how})`] : []
+  })
+  const decided = filed.filter(({ criteria }) => criteria.includes(id))
+  const findings = decided.flatMap((each) => rows.filter(({ resolution }) => LOGGED.exec(resolution)?.[1] === each.id).map((row) => row.id))
+  return [
+    ...(untested.length ? [`no test: ${untested.join(', ')}`] : []),
+    ...(decided.length ? [`filed, not fixed: ${(findings.length ? findings : decided.map((each) => each.id)).join(' and ')}, to ${[...new Set(decided.map(({ leftTo }) => leftTo))].join(' and ')}`] : []),
+  ]
 }
 
 /** What keeps the ruling [words] of row [id] from settling the decision [logged]: one the user was never shown, or an [entry] that doesn't hold them as their answer, which [write] puts there. */

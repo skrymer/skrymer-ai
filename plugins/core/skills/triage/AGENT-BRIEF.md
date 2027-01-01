@@ -16,12 +16,14 @@ Add this section at the end of the body. On a local tracker, the body is the fil
 
 - [ ] Specific, testable criterion 1
 - [ ] Specific, testable criterion 2
+- [ ] [important] Only one that is wrong at a lasting cost, where there is one
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint, job or rule over data changes.">
 
 **Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
 ```
 
+- **`[important]` and `[low]`** go right after the checkbox, as [the states reference](../../reference/states.md) says under *What matters most*. Most criteria have neither, and `[low]` is written only once the user confirmed it.
 - **A body has one such section.** Where it already has one, the agreed one takes its place, also when you triage the issue again, and the brief says what changed.
 - **Leave the rest of the body word for word**, a checklist elsewhere in it included.
 - **On GitHub,** save the body with `gh issue view <n> --json body --jq .body > <file>`, change the file, and send it back with `gh issue edit <n> --body-file <file>`.

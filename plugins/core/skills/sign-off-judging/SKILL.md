@@ -113,7 +113,8 @@ For a change the plan sized as small, run only what
      later issue owns (leave it to that issue, and cite it, unless the diff makes a harm worse), and
      anything an agent marks as the user's call.
    - **Everything else is fix-or-justify** (in the sign-off's skill), the diagram auditor's STALE and MISSING rows
-     included. A diagram fix passes the render check before it lands:
+     included. **The one exception is a finding on criteria the user marked low that breaks no ordinary use**: it is filed, as
+     [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says. A diagram fix passes the render check before it lands:
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
      tests once.
    - **Then mutation, once**, when the plan has it, as the sign-off's gate 3 says: after the batch's
@@ -129,10 +130,12 @@ For a change the plan sized as small, run only what
      isn't re-run. A decision that settles how a criterion is met goes into the issue as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
      Where neither the first round nor mutation changed anything, a tests-only commit included, no second is needed.
+     Nor is it where every fix was to behaviour only low criteria name, in code no other criterion uses: run the closing review instead.
    - **The closing code review, once.** When a source file changed since the code reviewer's second round, no code
      reviewer has read it. Commit, check, and render `brief.mjs code-reviewer --label 3`, which holds what changed
      since. The next resolutions brief is refused until then. Row what it finds and settle it as any late
-     finding. What changes after it is only named, in the report and the PR.
+     finding. What changes after it is only named, in the report and the PR. After one round whose fixes were to low criteria
+     alone, it is `brief.mjs code-reviewer --label 2 --closing`, and the walk below still covers what they touch.
    - **A file is at its limit once the check passed on four changes of it since the first brief.** From then on, leave what is
      found and would change that file to a follow-up issue, filed and logged as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says, unless an ordinary

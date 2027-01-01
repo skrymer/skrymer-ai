@@ -59,8 +59,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -69,6 +68,7 @@ import { fileInProject, isPartsList, redOf } from './criterion-parts.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { recordRed } from './red-log.mjs'
 import { runnerFor, runnersInUse, titlePattern } from './test-runners.mjs'
+import { proofCopy } from './working-copy.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -198,7 +198,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
   if (!stack) throw new Stop(unconfigured || `no stack whose root holds ${file} has a test command. A pack's \`test\`, or a stack's own, names one.`)
   // The runner's root as the repo's top sees it, for a project in a folder of its repo.
   const rootFromTop = join(projectFromTop, stack.root)
-  const copy = mkdtempSync(join(tmpdir(), 'red-proof-'))
+  const copy = proofCopy()
   try {
     for (const path of tracked) {
       if (!existsSync(join(top, path))) continue

@@ -102,15 +102,21 @@ const PROPOSED = 'Standing answer'
 export const LEFT_TO = 'Left to'
 /** The criteria a decision leaves unmet, by id. */
 export const UNMET = 'Unmet'
+/** The low criteria the finding a decision files is about, by id. */
+export const LOW = 'Low'
 const CRITERION = /^AC-[^\s,]+\.\d+$/
 /** Every field an entry can be given. */
-const WRITTEN = [...FIELDS, LEFT_TO, UNMET, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
+const WRITTEN = [...FIELDS, LEFT_TO, UNMET, LOW, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
 
-/** The ids in the `Unmet` line of an entry's [fields]. */
-const unmetIds = (fields) => [...new Set((fields[UNMET] ?? '').split(/[\s,]+/).filter(Boolean))]
+/** The ids in an entry's line of criteria. */
+const idsIn = (line = '') => [...new Set(line.split(/[\s,]+/).filter(Boolean))]
+const unmetIds = (fields) => idsIn(fields[UNMET])
 
 /** Each criterion the [entries] leave unmet, `{ criterion, id, leftTo }`, less those of a decision the user overturned. */
 export const unmetIn = (entries) => entries.filter(({ fields }) => fields[OUTCOME] !== OVERTURNED).flatMap(({ id, fields }) => unmetIds(fields).map((criterion) => ({ criterion, id, leftTo: fields[LEFT_TO] })))
+
+/** Each of the [entries] that files its finding on low criteria, `{ id, criteria, leftTo }`, less those of a decision the user overturned. */
+export const filedOnLow = (entries) => entries.filter(({ fields }) => fields[LOW] && fields[OUTCOME] !== OVERTURNED).map(({ id, fields }) => ({ id, criteria: idsIn(fields[LOW]), leftTo: fields[LEFT_TO] }))
 
 /** The entries of the decisions file at [path], each `{ id, question, fields }`, or null when there is none. */
 export function readDecisions(path) {
@@ -206,6 +212,8 @@ export function decisionProblems(entries, published = {}, since = null, ruled = 
     const misread = unmetIds(fields).filter((each) => !CRITERION.test(each))
     if (misread.length) problems.push(`${id}: its ${UNMET} reads "${fields[UNMET]}"; it is the ids of the criteria the decision leaves unmet, "AC-<issue>.<n>", with commas between.`)
     if (fields[UNMET] && !fields[LEFT_TO]) problems.push(`${id}: leaves a criterion unmet, and names no follow-up issue, so nobody would mend it. File one, and add "- **${LEFT_TO}:** #<n>".`)
+    if (idsIn(fields[LOW]).some((each) => !CRITERION.test(each))) problems.push(`${id}: its ${LOW} reads "${fields[LOW]}"; it is the ids of the low criteria its finding is about, "AC-<issue>.<n>", with commas between.`)
+    if (fields[LOW] && !fields[LEFT_TO]) problems.push(`${id}: files its finding on a low criterion, and names no follow-up issue, so nobody would mend it. File one, and add "- **${LEFT_TO}:** #<n>".`)
     const before = published[id]
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Take the answer off, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since && !ruled.get(id)?.some((each) => sameWords(each, fields[ANSWER]))) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue, make the cell \`RULED: "<their words>" — <what was done> — ${id}\`, and give write and publish \`--pack <pack> --issue <file>\`, the answer being the words that cell quotes.`)

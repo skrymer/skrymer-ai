@@ -814,22 +814,24 @@ test('changes of tests or docs alone start no closing code review', () => {
   assert.match(third.out, /STOP: the code-reviewer has run its 2 rounds, and no source file changed since the last/)
 })
 
+/** [dir] with a pack that lints clean, for the resolutions brief. */
+const withPack = (dir) => {
+  const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger', 'code-reviewer'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
+  writeFileSync(join(dir, '.git/pack.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n`)
+  writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n\n## Mutations\n\n```json\n[]\n```\n' } }] } })}\n`)
+  return dir
+}
+const resolutions = (dir, ...args) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=.git/pack.md', '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed', ...args])
+
 test('the resolutions brief waits for the closing code review, once, and only after two code reviews', () => {
   // Given a pack that lints clean, and code reviewed on none, one and two commits before a change
-  const pack = (dir) => {
-    const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger', 'code-reviewer'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
-    writeFileSync(join(dir, '.git/pack.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n`)
-    writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n\n## Mutations\n\n```json\n[]\n```\n' } }] } })}\n`)
-    return dir
-  }
-  const resolutions = (dir) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=.git/pack.md', '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
-  const [never, once, twice] = [pack(project()), pack(project()), pack(reviewedTwice())]
+  const [never, once, twice] = [withPack(project()), withPack(project()), withPack(reviewedTwice())]
   judge(once, 'code-reviewer')
 
   // When the pass is briefed beside the second review, after a change, on the commit the closing review read, and after one more change
   const beside = resolutions(twice)
   for (const dir of [never, once, twice]) change(dir, 3)
-  const [unreviewed, one, due] = [never, once, twice].map(resolutions)
+  const [unreviewed, one, due] = [never, once, twice].map((dir) => resolutions(dir))
   judge(twice, 'code-reviewer', '--label', '3')
   const closed = resolutions(twice)
   change(twice, 4)
@@ -1280,4 +1282,136 @@ test('the resolutions brief copies the pack and each report it is given into the
   const read = (...path) => readFileSync(join(copyDir(dir), ...path), 'utf8')
   assert.equal(read('pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8'))
   assert.deepEqual(['report.txt', 'report-2.txt', 'report-adversary.txt'].map((name) => read('reports', name)), ['first', 'second', 'third'])
+})
+
+/** `project` on a branch of issue 12, whose saved text holds [criteria]. */
+function marked(...criteria) {
+  const dir = project()
+  git(dir, 'switch', '-qc', '12-cart')
+  writeFileSync(join(dir, '.git/issue.md'), `# Cart\n\n## Acceptance criteria\n\n${criteria.map((each) => `- [ ] ${each}\n`).join('')}`)
+  return dir
+}
+const LEVELS = ['[important] A row is added once', 'It adds', '[low] The heading is blue', '[low] It is red (decided by the agent, D-2)']
+const briefed = (dir, agent, ...args) => render(dir, [agent, ...everySlot(agent), '--issue', '.git/issue.md', ...args])
+
+test('the ledger is told the low criteria, the tester the important ones too, and no other judge either', () => {
+  // Given an issue with an important, a normal, a low and an agent's own low criterion, and the same with no mark
+  const dir = marked(...LEVELS)
+  const plain = marked(...LEVELS.map((each) => each.replace(/^\[\w+\] /, '')))
+  const agents = ['acceptance-ledger', 'break-it-tester', 'code-reviewer', 'adversary', 'verdict-auditor']
+
+  // When each judge is briefed
+  const [ledger, tester, ...others] = agents.map((agent) => briefed(dir, agent))
+  const unmarked = agents.map((agent) => briefed(plain, agent))
+
+  // Then each is told its own, the agent's own low one is none of them, and with no marks nobody is told a word
+  assert.match(ledger.stdout, /The user marked these criteria low, so a test of one behaviour of each is enough, as your definition says:\n- AC-12\.3: The heading is blue\n$/)
+  assert.doesNotMatch(ledger.stdout, /important/)
+  assert.match(tester.stdout, /The user marked these criteria important\. Register at least one charter on the behaviour or the data behind each, or say under "Not chartered" why none can be driven:\n- AC-12\.1: A row is added once\nThe user marked these criteria low, and none of them needs a charter:\n- AC-12\.3: The heading is blue\n$/)
+  for (const { status, out, stdout } of [...others, ...unmarked]) {
+    assert.equal(status, 0, out)
+    assert.doesNotMatch(stdout, /marked these/)
+  }
+})
+
+test('a later tester, which has only what changed since, is told no important criterion', () => {
+  // Given a sign-off whose first two testers had the whole change
+  const dir = marked(...LEVELS)
+  savePlan(dir, { gates: [], diagrams: false })
+  briefed(dir, 'break-it-tester')
+  briefed(dir, 'break-it-tester', '--label', '2')
+  change(dir, 2)
+
+  // When the third is briefed
+  const third = briefed(dir, 'break-it-tester', '--label', '3')
+
+  // Then it charters that change alone
+  assert.match(third.stdout, /derive new charters from that diff alone/)
+  assert.doesNotMatch(third.stdout, /criteria important/)
+})
+
+test('a brief for an issue whose text is forged is refused, since a mark in it is not the user’s', () => {
+  // Given a file with two texts of issue 12 that differ in a mark
+  const dir = marked()
+  writeFileSync(join(dir, '.git/issue.md'), 'number:\t12\n--\n- [ ] [low] It adds\nnumber:\t12\n--\n- [ ] It adds\n')
+
+  // When the ledger is briefed
+  const { status, out } = briefed(dir, 'acceptance-ledger')
+
+  // Then it stops
+  assert.equal(status, 1)
+  assert.match(out, /STOP: .*more than one text of issue 12/)
+})
+
+test('after fixes to low criteria alone the closing code review follows the first round, once, and frees the resolutions pass', () => {
+  // Given a code review of an issue with a low criterion, then a fix, and the same of one with none
+  const [low, normal] = [marked(...LEVELS), marked('It adds')]
+  for (const dir of [low, normal]) {
+    briefed(dir, 'code-reviewer')
+    change(dir, 2)
+  }
+
+  // When the closing review is asked for, rendered again after another change, and a later one is asked for
+  const [closing, refused] = [low, normal].map((dir) => briefed(dir, 'code-reviewer', '--label', '2', '--closing'))
+  change(low, 3)
+  const again = briefed(low, 'code-reviewer', '--label', '2', '--closing')
+  const next = briefed(low, 'code-reviewer', '--label', '3')
+
+  // Then it reads the fix alone, needs a low criterion, and is the last
+  assert.equal(closing.status, 0, closing.out)
+  assert.match(closing.stdout, /This is the closing code review\. One round read the change up to [0-9a-f]{7}, and the diff above holds only what the branch changed since\./)
+  assert.doesNotMatch(closing.stdout, /second round/)
+  assert.equal(again.stdout, closing.stdout)
+  assert.equal(refused.status, 1)
+  assert.match(refused.out, /STOP: --closing skips the second round, which only fixes to criteria the user marked low may do, and \S+ marks none/)
+  assert.equal(next.status, 1)
+  assert.match(next.out, /STOP: the code-reviewer has run its 1 round and the closing review, and there is no other/)
+})
+
+test('the resolutions pass is told the low criteria, on which alone a finding may be filed', () => {
+  // Given a pack that lints clean, for an issue with a low criterion, and for the same with no mark
+  const [low, plain] = [withPack(marked(...LEVELS)), withPack(marked('It adds'))]
+
+  // When the pass is briefed for each
+  const [told, untold] = [low, plain].map((dir) => resolutions(dir, '--issue', '.git/issue.md'))
+
+  // Then only the first names one, and not the agent's own
+  assert.equal(told.status, 0, told.out)
+  assert.match(told.stdout, /The user marked these criteria low, so a finding on them alone may be filed, as your definition says:\n- AC-12\.3: The heading is blue\n$/)
+  assert.doesNotMatch(untold.stdout, /marked these/)
+})
+
+test('a closing review after one round is the last, whatever source changes after it', () => {
+  // Given a low criterion's fix read by the closing review, and source changed since
+  const dir = withPack(marked(...LEVELS))
+  briefed(dir, 'code-reviewer')
+  change(dir, 2)
+  briefed(dir, 'code-reviewer', '--label', '2', '--closing')
+  change(dir, 3)
+
+  // When the resolutions pass is briefed
+  const { status, out } = resolutions(dir, '--issue', '.git/issue.md')
+
+  // Then it waits for no other
+  assert.equal(status, 0, out)
+})
+
+test('after two rounds --closing asks for the closing review that is due anyway, with or without a low criterion', () => {
+  // Given two code reviews and a fix since, for an issue with a low criterion and one with none
+  const both = [marked(...LEVELS), marked('It adds')]
+  for (const dir of both) {
+    briefed(dir, 'code-reviewer')
+    change(dir, 2)
+    briefed(dir, 'code-reviewer', '--label', '2')
+    change(dir, 3)
+  }
+
+  // When the closing review is asked for
+  const runs = both.map((dir) => briefed(dir, 'code-reviewer', '--label', '3', '--closing'))
+
+  // Then each is rendered, reading what changed since the second
+  for (const { status, out, stdout } of runs) {
+    assert.equal(status, 0, out)
+    assert.match(stdout, /This is the closing code review\. Two rounds read the change up to/)
+  }
 })

@@ -3,6 +3,8 @@
  * other for a branch of several issues, or a local tracker's file.
  */
 
+import { statesOf } from './issue-states.mjs'
+
 /** A comment's header as gh prints it when its output is saved. */
 const COMMENT = /^author:\t(.*)\r?\nassociation:\t(.*)$/gm
 
@@ -30,17 +32,50 @@ const partsOf = (text) => text.split(/^(?=number:\t\d+\s*$)/m).filter((part) => 
 /** What is wrong with [file]'s [text] when it holds two texts of one issue that ask for different things: anyone's comment can hold such a line, and criteria of their own. */
 export function forged(text, file) {
   const parts = partsOf(text)
-  const twice = [...new Set(parts.map(([issue]) => issue))].filter((issue) => new Set(parts.filter(([each]) => each === issue).map(([, part]) => criteriaIn(part).join('\n'))).size > 1)
+  const twice = [...new Set(parts.map(([issue]) => issue))].filter((issue) => new Set(parts.filter(([each]) => each === issue).map(([, part]) => markedCriteriaIn(part).join('\n'))).size > 1)
   return twice.length ? `${file} holds more than one text of issue ${twice.join(' and ')}, so a comment may give criteria that aren't the issue's. Save each issue's body alone, under a line "number:<tab><n>" of its own.` : null
 }
 
 /**
  * The checklist items of the acceptance criteria section in an issue's [text], or of the whole body when it has
  * no such heading, in order, each with the lines indented under it, less the comments gh prints after the body.
- * The nth is `AC-<issue>.<n>`.
+ * The nth is `AC-<issue>.<n>`. The mark that gives one its level is left out, since it is none of its words.
  */
-export function criteriaIn(text) {
-  const lines = text.split(new RegExp(COMMENT.source, 'm'))[0].split(/\r?\n/)
+export const criteriaIn = (text) => markedCriteriaIn(text).map(withoutLevel)
+
+const CHECKBOX = String.raw`^(\s*[-*+]\s+\[[ xX]\]\s+)`
+/** A mark in its place, right after the checkbox; a link there is the criterion's own. */
+const markOf = (words) => new RegExp(String.raw`${CHECKBOX}\[(${words})\](?![([])\s*`, 'i')
+const LEVEL = markOf('important|low')
+const MISNAMED = markOf('critical|high|minor|trivial')
+const withoutLevel = (line) => line.replace(LEVEL, '$1')
+
+/** The criteria in [text], each whole as it stands, whose mark is a word close to a level and is none. */
+export const misnamedLevels = (text) => markedCriteriaIn(text).filter((line) => MISNAMED.test(line))
+
+/**
+ * The criteria in an issue's [text], each `{ words, level, marked, own }`: its words as `criteriaIn` gives them, less the checkbox;
+ * its level, `important`, `low` or `normal`; how it is `marked`, if it is; and whether it is the agent's `own`. A low mark is the
+ * user's to give, since it skips checks, so one on the agent's own criterion, or in a list nobody confirmed, counts as normal.
+ */
+export function criteriaWithLevels(text) {
+  const body = bodyIn(text)
+  const proposed = /\bproposed, not yet confirmed\b/i.test(flat(body)) || statesOf(body) === 'proposed'
+  const isOwn = agentsOwnIn(body)
+  return markedCriteriaIn(text).map((line) => {
+    const words = flat(withoutLevel(line).replace(new RegExp(CHECKBOX), '')).trim()
+    const marked = LEVEL.exec(line)?.[2].toLowerCase()
+    const own = AGENTS_OWN.test(words) || isOwn(words)
+    return { words, level: marked === 'low' && (proposed || own) ? 'normal' : (marked ?? 'normal'), marked, own }
+  })
+}
+
+/** [text] less the comments gh prints after the body. */
+const bodyIn = (text) => text.split(new RegExp(COMMENT.source, 'm'))[0]
+
+/** The criteria as `criteriaIn` reads them, each with its mark. */
+function markedCriteriaIn(text) {
+  const lines = bodyIn(text).split(/\r?\n/)
   const start = lines.findIndex((line) => /^#{1,6}\s+acceptance criteria\b/i.test(line))
   let section = lines
   if (start >= 0) {

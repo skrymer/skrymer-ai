@@ -27,7 +27,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    **lint the pack for the last time**, whether or not any gate changed code:
    `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`, which also fails a claim still
    open, a row the last resolutions pass to judge it rejected, and a walk-through verdict the code has changed under. It prints each criterion
-   a decision leaves unmet, and each source file changed since the last code review. A problem it names goes back to the gate that owns the row.
+   a decision leaves unmet, each one marked low, and each source file changed since the last code review. A problem it names goes back to the gate that owns the row.
 3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
@@ -35,7 +35,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    `node <scripts>/known-survivors.mjs add <pack>`, which keeps the verdicts that stand for the next sweep, in the same commit.
 4. **Commit and push** on the feature branch, grouped by concern, each logged decision still a commit
    of its own. Open the PR if the user wants one, noting the gates that ran, and linking the decisions
-   issue with how many wait for review, and each criterion the lint printed as left unmet, by its id, and naming each source file it printed as changed since the last code review, by its path. When the issue is a bug, the fix now shows what let it through: read
+   issue with how many wait for review, and each criterion the lint printed as left unmet or marked low, by its id, and naming each source file it printed as changed since the last code review, by its path. When the issue is a bug, the fix now shows what let it through: read
    its newest `**Escaped from:**` comment, and where it has none, or names another feature or gate than the fix
    shows, run `node <scripts>/escaped-bugs.mjs mark <bug> --from <issue> --gate <gate>`, or with `--unknown`
    when the history doesn't show the feature.

@@ -114,3 +114,34 @@ A change that no issue describes was judged against no criteria, though what the
 - **The plan says so and offers to file one**, when the branch names no issue, none was given with `--issue`, and the change touches source of a stack a user sees, which its pack marks `userFacing`. The issue holds the user's words and only the criteria those ask for, and is filed on their yes.
 - **It is asked once, before any gate runs**, when nothing waits on the answer yet. The question hook lets these words through until then and refuses them after, so 7 holds for the rest of the run.
 - **A no, a run with nobody there, and a change no user sees go on as before**, with a SKIPPED ledger that the report names.
+
+## Amended: the user marks which criteria matter most
+
+A long change to how something looks got every gate, and a short one to how data is stored could get the small sign-off: the size came from the lines and the files alone (#675). What a fault costs the user is in neither. Testing by risk puts the effort where a failure is likely and costs much ([Risk-based testing](https://en.wikipedia.org/wiki/Risk-based_testing)), and a gated review of agents' code can scale its checks by the change's risk ([AWS](https://aws.amazon.com/blogs/devops/building-a-gated-review-pipeline-for-ai-coding-agents-on-aws/), read in summary only).
+
+- **A criterion can start with `[important]` or `[low]`.** One with neither is normal. The agent recommends the marks before the build, with a reason, and the user confirms them with the states and choices.
+- **One important criterion makes any change full.**
+- **When every criterion the user gave is low, the limits on lines and stacks don't count.** Everything else that makes a change full does, and the changed lines are then read for the risk list at any size.
+- **A low mark nobody confirmed, or on a criterion the agent added, counts as normal.** The agent may add checks and never drop them.
+- **The marks are shown** in the plan, the report and the PR, so a missing or mistyped one is seen. A word close to a level in its place, such as `[critical]`, stops the preflight.
+
+This goes against three things said above, and they still hold where nothing is marked:
+
+- *100 lines is what a reviewer can take in.* A long all-low change is over that, and the code review and the ledger still read all of it. What they miss there is, by the user's own word, seen at once and easily put right.
+- *The agent can't choose the small sign-off.* It still can't. The user chooses, before there is code to defend, and a mark changed later can only make a small sign-off full.
+- *Skipping steps for a fix that only touches styling was declined*, since those fixes broke things. That was the agent's guess about a fix, in a change that also held behaviour that mattered. Here every criterion of the change is low, and the risk list still counts.
+
+**What it may miss.** A change marked low can break something no criterion names. The code review, the ledger and the walk still run, and the adversary, the break-it tester and the sweep don't. An issue that holds one normal criterion gets nothing from its low marks here, so the agent recommends splitting it.
+
+## Amended: a low criterion gets fewer checks, and an important one a charter
+
+The size decides which gates run, and every criterion still got the same from each (#676).
+
+- **The break-it tester aims at least one charter at what is behind each important criterion**, or says why none can be driven. A low one needs none.
+- **A finding on behaviour that only low criteria name, and that breaks no ordinary use, is filed and not fixed.** All of one sign-off's go in one issue. The resolutions pass judges each, and a rejected one is fixed. What concerns security or lost data, code another criterion uses, or behaviour no criterion names is fixed or justified as before.
+- **Fixes to low criteria alone start no second round.** The closing code review comes after the first round instead.
+- **One tested behaviour is enough for a low criterion** ([ADR 0049](0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md)).
+
+Leaving a finding unfixed, and skipping the second round after a fix that only touches styling, were both declined above. Three things differ. The user marked the criterion, before the build, so it isn't the agent's guess about its own fix. The closing code review still reads every fix. And what a fix touches is walked again.
+
+**What it may miss.** What a fix to a low criterion breaks elsewhere is left to that one review and the walk. Whether every fix was to low criteria alone is the conductor's judgement, and no script holds it. The report and the PR name what was left, so the user can see where the marks cost something.

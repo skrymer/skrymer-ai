@@ -82,6 +82,11 @@ process structure.
    The sign-off's transcript check (`transcript.mjs check <transcript> mutant-triager --label
    <stack>`) compares the brief the triager was sent with the one rendered, byte for byte.
 
+   In a sign-off whose plan lists criteria marked low, first run
+   `node <base>/../../scripts/low-survivors.mjs <survivors file> --ledger <the newest acceptance ledger's transcript> --label <its brief's name> --issue <the issue's saved text>`.
+   It takes out the survivors on lines that only an untested part of a low criterion stands on, and prints them for the
+   sign-off's follow-up issue.
+
    One triager per stack, each with its own survivors file. A stack with no survivors needs
    none. The five verdicts, their rules of evidence and the row format are in its definition. The
    issue is the one the change delivers, as the sign-off or the user names it or the branch name

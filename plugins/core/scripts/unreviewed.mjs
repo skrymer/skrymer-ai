@@ -18,7 +18,7 @@ export const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'b
 
 /**
  * What the running sign-off of the project at [projectDir] changed on [branch] since its last code review, as `changedSince`
- * gives it, with how many `reviews` there were, or null when there was none. Nothing is unread on files any of them read.
+ * gives it, with how many `reviews` there were and whether the closing one was among them, `closed`, or null when there was none. Nothing is unread on files any of them read.
  */
 export async function unreviewed(projectDir, branch = branchOf(projectDir), commit = 'HEAD') {
   const rounds = roundsOf(projectDir)[REVIEWER] ?? []
@@ -26,7 +26,7 @@ export async function unreviewed(projectDir, branch = branchOf(projectDir), comm
   const tree = branch.git('rev-parse', `${commit}^{tree}`)
   const since = rounds.at(-1).commit
   const changed = rounds.some((round) => round.tree === tree) ? { since, paths: [], source: [] } : await changedSince(projectDir, branch, since, commit)
-  return { ...changed, reviews: rounds.length }
+  return { ...changed, reviews: rounds.length, closed: rounds.some(({ closing }) => closing) }
 }
 
 /**

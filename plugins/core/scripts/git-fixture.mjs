@@ -5,6 +5,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 
@@ -45,8 +46,8 @@ export function gitProject(base, branch = {}) {
   return dir
 }
 
-/** Runs the Node [script] in [dir] with [args] and [env] on top of the fixture's git env. */
+/** Runs the Node [script] in [dir] with [args] and [env] on top of the fixture's git env. `TMPDIR` is always set, so a test file run on its own puts no working copy in `/var/tmp`. */
 export function runScript(script, dir, args = [], env = {}) {
-  const result = spawnSync('node', [script, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...GIT_ENV, ...env } })
+  const result = spawnSync('node', [script, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, TMPDIR: tmpdir(), ...GIT_ENV, ...env } })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, out: result.stdout + result.stderr }
 }

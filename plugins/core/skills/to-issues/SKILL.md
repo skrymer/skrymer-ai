@@ -33,6 +33,8 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 
 For each slice that adds or changes what a screen, an endpoint, a job or a rule over data does, draft its states as [the states reference](../../reference/states.md) says. Draft too the choices a slice raises that a user or a caller would notice, as that reference says, such as an existing test it changes. A refactor has none.
 
+Draft which criteria are important or low, as that reference's *What matters most* says, and put criteria of different levels in slices of their own where they could ship apart. A refactor's are normal, and raise no question.
+
 ### 4. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each slice, show:
@@ -43,6 +45,7 @@ Present the proposed breakdown as a numbered list. For each slice, show:
 - **User stories covered**: which user stories this addresses (if the source material has them)
 - **States**: your proposed answer for each state the slice can be in, or "none"
 - **Choices**: each one the slice raises with your proposed answer, and any rule that already settles one; left out when it has none
+- **Levels**: each criterion you'd mark `[important]` or `[low]`, with why in a few words
 
 Ask the user:
 
@@ -50,7 +53,7 @@ Ask the user:
 - Are the dependency relationships correct?
 - Should any slices be merged or split further?
 - Are the correct slices marked as HITL and AFK?
-- Are the proposed states and choices right?
+- Are the proposed states, choices and levels right?
 
 Iterate until the user approves the breakdown.
 
@@ -77,7 +80,7 @@ Avoid specific file paths or code snippets — they go stale fast. Exception: if
 
 - [ ] Criterion 1
 - [ ] Criterion 2
-- [ ] Criterion 3
+- [ ] [important] Criterion 3, only with a level the user confirmed, where it has one
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint, job or rule over data changes.">
 

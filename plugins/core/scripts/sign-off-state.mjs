@@ -26,9 +26,9 @@ const PROJECT_DOC = /^(?:(?:docs|\.claude|\.scratch)\/|[^/]+\.md$)/
 
 /**
  * Records the [gates] the plan selected, the [size] it gave the change, whether it names docs for the [diagrams] auditor, and whether
- * the conformance auditor and the retro are due, by [audit].
+ * the conformance auditor and the retro are due, by [audit], with the [issues] the change delivers and their criteria's levels, if any.
  */
-export const savePlan = (projectDir, { gates, size, diagrams, audit }) => save(projectDir, PLAN, { gates, size, diagrams, audit })
+export const savePlan = (projectDir, { gates, size, diagrams, audit, issues = [] }) => save(projectDir, PLAN, { gates, size, diagrams, audit, ...(issues.length && { issues }) })
 
 /** Where git keeps that the full sign-off was asked for: with the branch, so a rename carries it, each worktree sees it and deleting the branch ends it. */
 const askedKey = (projectDir) => `branch.${branchName(projectDir)}.skrymer-ai-full-sign-off`
@@ -54,21 +54,21 @@ export function wasAsked(projectDir) {
 }
 
 /**
- * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree }…] }`, one for
+ * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree, closing }…] }`, one for
  * each tree it was briefed on: its rounds. A judge briefed twice on the same files, as one rejected for
  * its transcript is, ran one round. A line is appended for each, never the file rewritten, as the briefs of
  * one batch render side by side.
  */
 export function roundsOf(projectDir) {
   const judges = {}
-  for (const { judge, name, commit, tree } of logged(projectDir)) {
-    if (judge && !(judges[judge] ??= []).some((round) => round.tree === tree)) judges[judge].push({ name, commit, tree })
+  for (const { judge, name, commit, tree, closing } of logged(projectDir)) {
+    if (judge && !(judges[judge] ??= []).some((round) => round.tree === tree)) judges[judge].push({ name, commit, tree, ...(closing && { closing }) })
   }
   return judges
 }
 
-/** Records that [judge]'s brief [name] was rendered for [commit], with the folder it may write its [inputs] in, if any. */
-export const saveRound = (projectDir, judge, name, commit, inputs) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim(), ...(inputs && { inputs }) })
+/** Records that [judge]'s brief [name] was rendered for [commit], with the folder it may write its [inputs] in, if any, and whether it is the code reviewer's [closing] review. */
+export const saveRound = (projectDir, judge, name, commit, inputs, closing) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim(), ...(inputs && { inputs }), ...(closing && { closing }) })
 
 /** Each time [judge] was launched in this sign-off, oldest first, `{ name, commit, inputs }`: one for each label, on the commit it first had, two on the same files included. */
 export function launchesOf(projectDir, judge) {
@@ -164,7 +164,7 @@ function auditedFile(projectDir) {
   return join(common, 'skrymer-ai', `${[AUDITED, offset && encodeURIComponent(offset)].filter(Boolean).join('-')}.json`)
 }
 
-/** The branch's last plan, `{ gates, size, diagrams, audit, over }`, or null when it has none. */
+/** The branch's last plan, `{ gates, size, diagrams, audit, issues, over }`, or null when it has none. */
 export const lastPlan = (projectDir) => load(projectDir, PLAN)
 
 /**

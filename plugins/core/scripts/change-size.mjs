@@ -10,15 +10,21 @@
  * project's `signOff.risky` globs. It holds what a small edit can break badly: a migration,
  * authentication, a security setting, an API's contract, a dependency, a build, deploy or release
  * file, and the config of the checks themselves.
+ *
+ * The levels the user marked the issues' criteria with count too. One important criterion makes any change full. When all the user gave
+ * are low, the limits on lines and stacks count for nothing, and every other reason does, the lines on the risk list at any size.
  */
 
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join, matchesGlob, relative } from 'node:path'
 import { defaultBranch } from './branch.mjs'
+import { criteriaOfAll } from './issue-source.mjs'
 
 /** The most changed source lines of a small change. */
 export const LINES = 100
+/** How much of a criterion a reason quotes. */
+const SHOWN = 120
 
 /** The gates a small change keeps, of those the project selects. */
 export const SMALL_GATES = ['code-review', 'verify']
@@ -49,11 +55,13 @@ const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:tes
 
 /**
  * The size of the change on [branch], as sign-off.mjs measures it, in the project at [projectDir]
- * with [config]: `{ size, lines, reasons }`, the reasons those that make it full, none when it is small, and its
- * lines null where they can't be counted or may be only some of the change's.
+ * with [config], for the [issues] it delivers, each `{ issue, criteria }`, null for one that can't be read: `{ size, lines, stacks,
+ * lifted, reasons }`, the reasons those that make it full, none when it is small, its lines null where they can't be counted or may be
+ * only some of the change's, the number of stacks its source is in, and `lifted` when it is past a limit that low criteria lift.
  */
-export function sizeOf(projectDir, branch, config) {
-  const reasons = []
+export function sizeOf(projectDir, branch, config, issues = []) {
+  const reasons = criteriaOfAll(issues).filter(({ level }) => level === 'important').map(({ id, words }) => `${id} is marked important: "${words.slice(0, SHOWN)}"`)
+  const low = allLow(issues)
   const left = whereItLeft(projectDir, branch.git)
   const other = left.find((commit) => commit !== branch.base)
   if (!left.length) reasons.push('nothing tells which branch is the default one, so neither how much of the change was measured')
@@ -70,12 +78,12 @@ export function sizeOf(projectDir, branch, config) {
   const stacks = [...new Set(config.stacks.map(({ root }) => root))].sort((a, b) => b.length - a.length)
   const roots = new Set(source.map((file) => stacks.find((root) => !root || file.startsWith(`${root}/`)) ?? null))
   if (roots.has(null)) reasons.push(`${source.find((file) => !stacks.some((root) => !root || file.startsWith(`${root}/`)))} is in no stack, so any of them may build on it`)
-  else if (roots.size > 1) reasons.push(`it changes source in ${roots.size} stacks: ${[...roots].map((root) => root || '.').join(', ')}`)
+  else if (roots.size > 1 && !low) reasons.push(`it changes source in ${roots.size} stacks: ${[...roots].map((root) => root || '.').join(', ')}`)
   let lines = null
   try {
     const changed = changedLines(projectDir, branch, source)
     if (left.length && !other) lines = changed.length
-    if (changed.length > LINES) reasons.push(`it changes ${changed.length} source lines, over ${LINES}`)
+    if (changed.length > LINES && !low) reasons.push(`it changes ${changed.length} source lines, over ${LINES}`)
     else {
       const risky = changed.find(({ file, text }) => RISKY_LINES.test(text) || TRUNCATE.test(text) || config.risky.some(({ root, lines: pattern }) => pattern && (!root || file.startsWith(`${root}/`)) && pattern.test(text)))
       if (risky) reasons.push(`${risky.file} changes a line on the risk list: ${risky.text.trim().slice(0, 80)}`)
@@ -83,8 +91,17 @@ export function sizeOf(projectDir, branch, config) {
   } catch (error) {
     reasons.push(`its lines can't be counted: ${error.message}`)
   }
-  return { size: reasons.length ? 'full' : 'small', lines, reasons }
+  const size = reasons.length ? 'full' : 'small'
+  return { size, lines, reasons, stacks: roots.size, lifted: size === 'small' && (roots.size > 1 || lines > LINES) }
 }
+
+/** Whether each of [issues] has a criterion the user gave and all those are low. The agent's own can't lift a limit. */
+const allLow = (issues) =>
+  issues.length > 0 &&
+  issues.every(({ criteria }) => {
+    const given = (criteria ?? []).filter(({ own }) => !own)
+    return given.length > 0 && given.every(({ level }) => level === 'low')
+  })
 
 /** The commit where the branch left the default branch, or in a repo with no origin where it left main and master, each there is; none where it can't be told. */
 function whereItLeft(projectDir, git) {

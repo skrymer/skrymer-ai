@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { statesOf } from './issue-states.mjs'
-import { issueText } from './preflight.mjs'
+import { issueText } from './issue-source.mjs'
 import { issueAt } from './session-ledger.mjs'
 
 const STATES = join(dirname(fileURLToPath(import.meta.url)), '..', 'reference', 'states.md')

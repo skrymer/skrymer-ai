@@ -3,7 +3,7 @@
  * Renders a sign-off agent's brief from its template, so the brief an agent is sent can be
  * checked against what it should have been by exact diff, never by a hand comparison.
  *
- *   node brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …
+ *   node brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] [--closing] --slot <name>=<value> … --slot-file <name>=<file> …
  *
  * A template, `skills/feature-sign-off/briefs/<agent>.txt`, is only its slots: the agent's
  * contract lives in its definition. `{opening}` stands for the opening every diff-reading brief
@@ -40,13 +40,14 @@
  * The verify walker walks the checkout, so it gets no brief for another commit, and the repo's state is kept with its
  * brief for the transcript check to compare (walked-checkout.mjs).
  * `--issue <file>`, the saved text of the issue, also gives every judge, the mutant triager and verify's three agents included, the questions the user has
- * ruled on: its lines that read `- **Ruling:** <the question> "<the user's words>"`.
+ * ruled on: its lines that read `- **Ruling:** <the question> "<the user's words>"`. From the same file the acceptance ledger and the
+ * resolutions pass are told which criteria the user marked low, and the break-it tester those and the important ones.
+ * `--closing` renders the code reviewer's closing review after one round, for a sign-off whose fixes were to low criteria alone.
  */
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -58,7 +59,8 @@ import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { briefedAs, coreAgent } from './rendered-briefs.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
-import { rulingsIn, trusted } from './issue-text.mjs'
+import { criteriaById, ofLevel } from './criterion-levels.mjs'
+import { forged, rulingsIn, trusted } from './issue-text.mjs'
 import { filesAtLimit } from './repeated-fixes.mjs'
 import { copyPack, copyReports } from './pack-copy.mjs'
 import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
@@ -66,6 +68,7 @@ import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from 
 import { runnersInUse } from './test-runners.mjs'
 import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
 import { saveCheckout } from './walked-checkout.mjs'
+import { workingCopy } from './working-copy.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -79,6 +82,7 @@ const ROUNDS_MAX = 2
 /** The judges whose rounds are counted, each with its most; the resolutions pass follows the rounds, and rechecks a row it rejected. */
 const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'check-adrs': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
 const REVIEWER = 'code-reviewer'
+const LEDGER = 'acceptance-ledger'
 const TESTER = 'break-it-tester'
 const WALKER = 'verify-walker'
 /** How many break-it testers of a sign-off have the whole change. */
@@ -98,9 +102,9 @@ async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' }, issue: { type: 'string' } },
+    options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' }, issue: { type: 'string' }, closing: { type: 'boolean' } },
   })
-  if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …')
+  if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] [--closing] --slot <name>=<value> … --slot-file <name>=<file> …')
   const agent = coreAgent(positionals[0], Stop)
   const name = values.label ? `${agent}-${values.label}` : agent
   const template = templateOf(agent)
@@ -136,7 +140,9 @@ async function main(argv, projectDir) {
     if (copied !== null) process.stderr.write(`copied ${copied} of the reports it names into the git dir\n`)
   }
   const tree = branch.git('rev-parse', `${commit}^{tree}`)
-  const closing = agent === REVIEWER && counted ? await closingReview(projectDir, branch, commit, rounds, tree) : null
+  const levels = levelsIn(projectDir, values.issue)
+  if (values.closing) mayClose(agent, rounds, levels, values.issue)
+  const closing = agent === REVIEWER && counted ? await closingReview(projectDir, branch, commit, rounds, tree, values.closing) : null
   const earlier = counted && !closing ? mustHaveRound(agent, rounds, tree) : []
   const launched = testers?.findIndex((each) => each.name === name) ?? -1
   const before = launched < 0 ? (testers ?? []) : testers.slice(0, launched)
@@ -166,12 +172,12 @@ async function main(argv, projectDir) {
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
   const narrowed = last ? `Earlier testers had the whole change. The diff above holds only what changed since the last of them, at ${last.slice(0, 7)}. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone.\n` : ''
-  const toClose = closing ? `This is the closing code review. Two rounds read the change up to ${closing.since.slice(0, 7)}, and the diff above holds only what the branch changed since. Report defects those lines bring or reach; read anything else you want.\n` : ''
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? waiting(projectDir, given.pack) + limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '') + toClose
+  const toClose = closing ? `This is the closing code review. ${closing.after === 1 ? 'One round' : 'Two rounds'} read the change up to ${closing.since.slice(0, 7)}, and the diff above holds only what the branch changed since. Report defects those lines bring or reach; read anything else you want.\n` : ''
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? waiting(projectDir, given.pack) + limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '') + marked(agent, levels, last !== null) + toClose
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   if (agent === WALKER) saveCheckout(branch.top, name)
-  if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir)
+  if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir, closing !== null)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A later round takes a label it hasn't had.\n`)
@@ -184,9 +190,9 @@ function mustBeCheckedOut({ git }, commit) {
   if (commit !== head) throw new Stop(`the verify walker walks the code that is checked out, ${head.slice(0, 7)}, not ${commit.slice(0, 7)}. Check out the commit to walk, then render again without --commit.`)
 }
 
-/** An empty folder of its own in the system's temp folder: [dir], what an earlier launch left in it gone, or a new one. */
+/** An empty folder outside the repo: [dir], what an earlier launch left in it gone, or a new one. */
 function emptyDir(dir) {
-  if (!dir) return mkdtempSync(join(tmpdir(), 'break-it-inputs-'))
+  if (!dir) return workingCopy('break-it-inputs-')
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir
@@ -232,18 +238,50 @@ function mustBuild(agent, projectDir, commit, base) {
 
 /**
  * What the code reviewer's closing brief on [commit] reads, or null when it isn't one: what the branch changed since the last of
- * its two rounds, a source file among it. After its [rounds] one more is due, once, since no other judge reads a late fix as code.
+ * its two rounds, a source file among it, and how many it comes `after`. After its [rounds] one more is due, once, since no other judge
+ * reads a late fix as code. One [asked] for comes after the first round.
  */
-async function closingReview(projectDir, branch, commit, rounds, tree) {
+async function closingReview(projectDir, branch, commit, rounds, tree, asked) {
   const at = rounds.findIndex((round) => round.tree === tree)
-  if ((at < 0 ? rounds.length : at) !== ROUNDS_MAX) return null
-  const changed = await changedSince(projectDir, branch, rounds[ROUNDS_MAX - 1].commit, commit)
-  return changed.source.length ? changed : null
+  const after = at < 0 ? rounds.length : at
+  if (at < 0 ? rounds.some(({ closing }) => closing) : rounds[at].closing) return at < 0 ? null : { ...(await changedSince(projectDir, branch, rounds[at - 1].commit, commit)), after }
+  if (after !== (asked && at < 0 && rounds.length < ROUNDS_MAX ? 1 : ROUNDS_MAX)) return null
+  const changed = await changedSince(projectDir, branch, rounds[after - 1].commit, commit)
+  return changed.source.length ? { ...changed, after } : null
+}
+
+/** The criteria of the [issue] file, by id, for the levels the user marked them with; none without a file. */
+function levelsIn(projectDir, issue) {
+  if (!issue || !existsSync(resolve(projectDir, issue))) return new Map()
+  const { text } = trusted(readFileSync(resolve(projectDir, issue), 'utf8'))
+  const criteria = criteriaById(projectDir, text, issue)
+  const twice = [...criteria.values()].some(({ marked }) => marked) && forged(text, issue)
+  if (twice) throw new Stop(twice)
+  return criteria
+}
+
+/** Stops a closing review asked of another [agent], or for an [issue] none of whose [levels] is low. */
+function mayClose(agent, rounds, levels, issue) {
+  if (agent !== REVIEWER) throw new Stop(`--closing is the ${REVIEWER}'s closing review; no other judge has one.`)
+  if (rounds.length < ROUNDS_MAX && !ofLevel(levels, 'low').length) throw new Stop(`--closing skips the second round, which only fixes to criteria the user marked low may do, and ${issue ?? 'no --issue file, which'} marks none. Render the second round.`)
+}
+
+/** What [agent] is told of the [levels] the user marked the criteria with, nothing where none is marked; a [narrowed] tester has no change to charter the important ones in. */
+function marked(agent, levels, narrowed) {
+  const list = (level) => ofLevel(levels, level).map(([id, { words }]) => `- ${id}: ${words}\n`).join('')
+  const [important, low] = [list('important'), list('low')]
+  const told = {
+    [LEDGER]: ['', 'so a test of one behaviour of each is enough, as your definition says'],
+    [TESTER]: [narrowed ? '' : 'The user marked these criteria important. Register at least one charter on the behaviour or the data behind each, or say under "Not chartered" why none can be driven', 'and none of them needs a charter'],
+    [RESOLUTIONS]: ['', 'so a finding on them alone may be filed, as your definition says'],
+  }[agent]
+  if (!told) return ''
+  return (told[0] && important ? `${told[0]}:\n${important}` : '') + (low ? `The user marked these criteria low, ${told[1]}:\n${low}` : '')
 }
 
 /** Stops the resolutions brief while the closing code review is due on what [changed] since the last. */
 function mustBeReviewed(changed) {
-  if (changed?.reviews !== ROUNDS_MAX || !changed.source.length) return
+  if (changed?.reviews !== ROUNDS_MAX || changed.closed || !changed.source.length) return
   throw new Stop(`the code reviewer's two rounds are over, and no code reviewer has read ${changed.source.join(', ')} since ${changed.since.slice(0, 7)}. Render its closing review with brief.mjs ${REVIEWER} --label 3, row what it finds, settle it as any late finding, then render again. It runs once.`)
 }
 
@@ -254,8 +292,10 @@ function mustHaveRound(agent, rounds, tree) {
   const at = rounds.findIndex((round) => round.tree === tree)
   if (at >= 0) return commits.slice(0, at)
   if (commits.length < most) return commits
-  const nth = agent === REVIEWER ? (commits.length > most ? ' and the closing review, and there is no other' : ', and no source file changed since the last, so no closing review is due') : ', and there is no third'
-  const why = agent === 'adversary' ? 'the adversary runs once in a sign-off, in its first batch' : `the ${agent} has run its ${most} rounds${nth}`
+  const closed = rounds.some(({ closing }) => closing)
+  const ran = closed ? commits.length - 1 : most
+  const nth = agent === REVIEWER ? (closed ? ' and the closing review, and there is no other' : ', and no source file changed since the last, so no closing review is due') : ', and there is no third'
+  const why = agent === 'adversary' ? 'the adversary runs once in a sign-off, in its first batch' : `the ${agent} has run its ${ran} round${ran === 1 ? '' : 's'}${nth}`
   throw new Stop(`${why} (${commits.map((each) => each.slice(0, 7)).join(', ')}). Decide what is still open and log it for the user's review, as the sign-off's references/decisions.md says. An agent whose transcript was rejected is rendered again under the label it had. If a new sign-off starts here, end the last one first: node ${join(dirname(SCRIPT), 'sign-off.mjs')} done.`)
 }
 

@@ -39,6 +39,10 @@ _Avoid_: writing or rewording a row by hand; keying a verdict by its line; keepi
 What the code could lose of each of an issue's criteria while the rest of the criterion still holds, one row a part, made from the issue alone before the build. Kept in the repo's git dir as `skrymer-ai/parts/<issue>.md`, in the form of the acceptance ledger's report, and written only by `save-parts.mjs`. The build answers each row, and the sign-off's preflight stops on one with no answer or no recorded red ([ADR 0049](docs/adr/0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md)).
 _Avoid_: taking a proved list as evidence that the criteria are met; telling the acceptance ledger of it.
 
+**Level**:
+What it costs the user when an acceptance criterion is wrong: `important`, `low`, or normal for one with no mark. Written as `[important]` or `[low]` right after the criterion's checkbox, recommended by the agent before the build and confirmed by the user. It counts for the sign-off's size and for how much each of its checks asks of the criterion, and is none of the criterion's words.
+_Avoid_: priority, severity; how hard a criterion is to build; a low one the user never confirmed.
+
 **Verify results file**:
 What a verify walk-through (`/web-e2e:verify`) leaves for the AC coverage report: one row per acceptance criterion and target (a viewport on the web), `AC-<issue>.<n><TAB>target<TAB>status<TAB>screenshot<TAB>note<TAB>commit`, with no header. The commit is the one the result stands for: once code changed since, the row is stale until it is walked again, or carried with a note that says why no change reaches it, and for a charter's `fail` which decision or ruling settled it. The status is `pass`, `fail`, `blocked` or `not-visible`, and every status except `pass` carries a note. An exploration adds a row per **charter** and target, keyed `EX-<issue>.<n>`, never `not-visible` and always with a note. It lives in the repo's git dir under `skrymer-ai/verify/<issue>/`, beside the screenshots, the registered charters and the `head` the walk-through ran on.
 _Avoid_: a prose verdict as the record; an AC with no row.

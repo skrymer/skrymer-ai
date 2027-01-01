@@ -11,7 +11,8 @@
  *                              takes a new skrymer-ai release
  *   node sign-off.mjs --issue <n | path>
  *                              the same plan, naming an issue the change delivers, one --issue each,
- *                              where the branch doesn't. With neither, a change to a stack a user sees
+ *                              beside those the branch names. The levels their criteria are marked with
+ *                              count for the size, now and at each check. With neither, a change to a stack a user sees
  *                              has the plan say to offer them one, while no judge was briefed
  *   node sign-off.mjs check [--why "<answer>"] [--ruling "<the user's words>" --issue <file>]
  *                              each touched stack's check commands, run in its root, the one its
@@ -65,6 +66,7 @@ import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { SMALL_GATES, SMALL_SKIPS, isSource, sizeOf } from './change-size.mjs'
 import { decisionsFile, readDecisions } from './decisions.mjs'
+import { calledIssue, criteriaOfAll, issueText, issuesOf, levelsOf } from './issue-source.mjs'
 import { flat, rulingsIn, trusted } from './issue-text.mjs'
 import { ISSUE_OFFER } from './sign-off-phases.mjs'
 import { LIMIT, repeatedFixes, WAYS } from './repeated-fixes.mjs'
@@ -131,7 +133,8 @@ async function main(args, projectDir) {
   if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
     if (values.full && !wasAsked(projectDir)) saveAsked(projectDir)
-    const { size, reasons, lines } = sizeNow(projectDir, branch, config)
+    const issues = levelsNow(projectDir, config, values.issue)
+    const { size, reasons, lines, stacks, lifted } = sizeNow(projectDir, branch, config, issues)
     const gates = gatesOf(config, size)
     const audited = auditedAt(projectDir)
     // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then. A small one is no sample of the workflow.
@@ -140,24 +143,30 @@ async function main(args, projectDir) {
     if (briefed.length) process.stdout.write(`a sign-off of this branch is still open, with rounds used: ${briefed.join('; ')}. If this is a new one, end that first, or its judges start in their second round: node ${SCRIPT} done, then plan again.\n`)
     const grew = size === 'full' && runningPlan(projectDir)?.size === 'small'
     logEvent('sign-off-plan', { gates, size, ...(lines !== null && { lines }), audit, ends: true, ...(grew && { grown: true }) }, { by: 'sign-off', cwd: projectDir })
-    savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit })
+    savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit, issues })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
     const seen = briefed.length || values.issue || issueAt(projectDir) ? [] : await seenByUsers(projectDir, branch, config)
     if (seen.length) process.stdout.write(`${noIssue(seen)}\n`)
-    return plan(config, branch, values.base, { audit, size, reasons, lines, gates })
+    return plan(config, branch, values.base, { audit, size, reasons, lines, stacks, lifted, gates, issues })
   }
   if (command === 'check') grown(projectDir, branch, config)
   if (command === 'check') return check(config, branch, projectDir, roots, { versions: mustNameTheCause(projectDir, branch, config, roots, values), beforeSimplify: values['before-simplify'] })
   throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--issue <n | path>]... [--full] [--audit], sign-off.mjs check [--base <ref>] [--before-simplify] [--why "<answer>"] [--ruling "<the user's words>" --issue <file>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
+/** The issues the change delivers now, as `levelsOf` gives them: those [given] or the running plan's, and the branch's. */
+function levelsNow(projectDir, { tracker }, given) {
+  const plan = runningPlan(projectDir)?.issues
+  return levelsOf(issuesOf(projectDir, { given, plan }), (issue) => issueText(projectDir, issue, tracker, { comments: false }), plan)
+}
+
 /**
- * The change's size now, `{ size, lines, reasons }`. It is full when the user asked for that, and stays
+ * The change's size now for the [issues] it delivers, as `sizeOf` gives it. It is full when the user asked for that, and stays
  * full for the rest of a sign-off that was, so a fix that shrinks it drops no gate. What the user asked for holds for the branch.
  */
-function sizeNow(projectDir, branch, config) {
-  const now = sizeOf(projectDir, branch, config)
+function sizeNow(projectDir, branch, config, issues) {
+  const now = sizeOf(projectDir, branch, config, issues)
   if (now.size === 'full') return now
   if (wasAsked(projectDir)) return { ...now, size: 'full', reasons: ['the full sign-off was asked for'] }
   return runningPlan(projectDir)?.size === 'full' ? { ...now, size: 'full', reasons: ['this sign-off was full before'] } : now
@@ -179,6 +188,18 @@ const noIssue = (stacks) =>
   `no issue: neither the branch nor --issue names one, and the change touches ${stacks.join(' and ')}, which a user sees, so the acceptance ledger would have no criteria to judge it by. ` +
   `If you know its issue, plan again with --issue <n | path>. Else ask the user now, before anything else runs, "${ISSUE_OFFER}", as the sign-off's references/no-issue.md says. On a no, or with nobody there to answer, go on: the ledger comes back SKIPPED.`
 
+/** What the plan says of the marks on the criteria of [issues], every important and low one named, so the user sees one that is missing or mistyped. */
+function marksOn(issues) {
+  const criteria = criteriaOfAll(issues)
+  const unread = issues.filter((each) => each.criteria === null).map(({ issue }) => `  ${calledIssue(issue)} could not be read, so its marks count for nothing here: name it with --issue <n | path>`)
+  const named = (level) => criteria.filter((each) => each.level === level).map(({ id, words }) => `${id} "${words}"`).join(', ') || 'none'
+  const refused = criteria.filter(({ marked, level }) => marked === 'low' && level !== 'low').map(({ id }) => id)
+  if (!criteria.length && !unread.length) return []
+  const on = `marks on the ${criteria.length} criteri${criteria.length === 1 ? 'on' : 'a'}:`
+  if (!criteria.some(({ marked }) => marked)) return [`${on} none`, ...unread]
+  return [on, `  important: ${named('important')}`, `  low: ${named('low')}`, ...(refused.length ? [`  marked low but counted as normal, as the agent added it or nobody confirmed the list: ${refused.join(', ')}`] : []), ...unread]
+}
+
 /** The gates of a sign-off of [size]. */
 const gatesOf = ({ signOff }, size) => (size === 'full' ? signOff.gates : signOff.gates.filter((gate) => SMALL_GATES.includes(gate)))
 
@@ -186,12 +207,13 @@ const gatesOf = ({ signOff }, size) => (size === 'full' ? signOff.gates : signOf
 function grown(projectDir, branch, config) {
   const before = runningPlan(projectDir)
   if (before?.size !== 'small') return
-  const { size, reasons, lines } = sizeNow(projectDir, branch, config)
+  const issues = levelsNow(projectDir, config)
+  const { size, reasons, lines } = sizeNow(projectDir, branch, config, issues)
   if (size === 'small') return
   const gates = gatesOf(config, size)
   const audit = before.audit || auditedAt(projectDir) !== RELEASE
   logEvent('sign-off-plan', { gates, size, ...(lines !== null && { lines }), audit, ends: true, grown: true }, { by: 'sign-off', cwd: projectDir })
-  savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit })
+  savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit, issues })
   const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS.filter((step) => step === 'adversary' || gates.includes('verify')), 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : []), ...(audit ? ['conformance auditor and retro, once the change is pushed'] : [])]
   process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run them now: ${gates.includes('simplify') ? 'simplify first, on a commit of its own, then the rest' : 'all'} beside the second round of the judges that ran. \`node ${SCRIPT}\` prints the whole plan.\n`)
 }
@@ -287,10 +309,10 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
   return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 
-function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, { audit, size, reasons, lines: changedLines, gates }) {
+function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, { audit, size, reasons, lines: changedLines, stacks: inStacks, lifted, gates, issues }) {
   const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
-  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, size === 'full' ? `size: full, since ${reasons.join('; ')}` : `size: small (${changedLines} changed source line${changedLines === 1 ? '' : 's'} in one stack, nothing on the risk list); the user can ask for the full sign-off (--full)`, "gates, in core's order, those from code-review to verify side by side on one commit:"]
+  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, size === 'full' ? `size: full, since ${reasons.join('; ')}` : `size: small${lifted ? ', since every criterion is marked low' : ''} (${changedLines} changed source line${changedLines === 1 ? '' : 's'} in ${inStacks > 1 ? `${inStacks} stacks` : 'one stack'}, nothing on the risk list); the user can ask for the full sign-off (--full)`, ...marksOn(issues), "gates, in core's order, those from code-review to verify side by side on one commit:"]
   gates.forEach((gate, i) => {
     // One agent walks every stack (ADR 0067), each by its pack's own verify skill, which drives that platform: a browser, or the Electron app.
     const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by core:verify-walker with /${stack.pack}:verify` : label(stack))).join(', ')

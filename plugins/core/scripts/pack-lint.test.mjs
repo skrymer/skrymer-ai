@@ -243,7 +243,7 @@ test('a design finding fixed by a refactor cites its commit and the passing chec
 
 /** A ledger transcript in [dir] handing back [rows], each `[id, verdict]`, as the acceptance ledger reports them. */
 function ledgerTranscript(dir, name, rows) {
-  const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${rows.map(([id, verdict]) => `| ${id} | "A criterion." | ${verdict} | src/cart.ts:3 |`).join('\n')}\n\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
+  const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${rows.map((cells) => `| ${cells[0]} | ${cells.length > 2 ? cells[1] : '"A criterion."'} | ${cells.at(-1)} | src/cart.ts:3 |`).join('\n')}\n\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
   writeFileSync(join(dir, name), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })}\n`)
 }
 
@@ -1587,6 +1587,84 @@ test('the final lint holds each criterion a decision leaves unmet to the issue, 
   assert.match(without, /- D-1: .*; lint with --issue <file>\.\n/)
   assert.match(unknown, /1 problem[\s\S]*- D-1: leaves AC-12\.2 unmet, which is no criterion of issue\.md\. They are AC-12\.1\.\n/)
   assert.match(unlisted, /leaves AC-12\.1 unmet, which is no criterion of bare\.md\. None can be read there: save the text/)
+})
+
+test('the final lint prints each criterion marked low for the report and the PR to list, and none of a list nobody confirmed', () => {
+  // Given branches of issues 12 and 13, an issue file of both, and the same with the low criterion's issue only proposed
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-13-cart')
+  run([['code-reviewer', 'reviewer.jsonl', '1']], [ROWS[0]], dir)
+  const issues = (states) => `number:\t12\n--\n- [ ] [important] A row is kept\n- [ ] [low] It is\n  blue\n\n**States:** none. ${states}\nnumber:\t13\n--\n- [ ] [LOW] It wobbles\n`
+  writeFiles(dir, { 'both.md': issues(''), 'proposed.md': issues('Proposed, not yet confirmed.') })
+  const lint = (...args) => runScript(SCRIPT, dir, ['pack.md', ...args]).stdout
+
+  // When each is linted at the close, the first before it too
+  const [close, before, proposed] = [lint('--final', '--issue', 'both.md'), lint('--issue', 'both.md'), lint('--final', '--issue', 'proposed.md')]
+
+  // Then the close alone lists them, by id and in their own words
+  assert.match(close, /clean\.\nmarked low, for the report and the PR to list, each by its id:\n- AC-12\.2: It is blue\n- AC-13\.1: It wobbles\n$/)
+  assert.match(before, /clean\.\n$/)
+  assert.match(proposed, /each by its id:\n- AC-13\.1: It wobbles\n$/)
+})
+
+test('a finding filed on low criteria names ones the user marked low, all in one issue, and the close lists what each lacks', () => {
+  // Given issue 12 with an important and two low criteria, a ledger that left two behaviours without a test, and decisions
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  const finding = (n) => [`CR-${n}`, 'code-reviewer', 'The heading is cut.', 'Fix it.', `DEFERRED: #74 — the heading — D-${n}`]
+  run([['code-reviewer', 'reviewer.jsonl', '2'], ['acceptance-ledger', 'ledger.jsonl', '0']], [finding(1), finding(2)], dir)
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'A row is kept', 'MET (probe: 3 rows)'], ['AC-2.a', 'The heading is blue', 'MET (probe: a heading)'], ['AC-2.b', 'and bold', 'MET (unpinned: src/cart.ts:1)'], ['AC-3', 'It wobbles', 'MET (unpinned: src/cart.ts:1)']])
+  writeFiles(dir, { 'issue.md': '- [ ] [important] A row is kept\n- [ ] [low] The heading is blue and bold\n- [ ] [low] It wobbles\n' })
+  const entry = (n, low, leftTo) => `## D-${n}: Fix it?\n\n- **Finding:** x\n- **Decided:** left\n- **Why:** looks\n- **Other options:** fix\n- **Commit:** none\n- **Undo:** fix it\n- **Left to:** ${leftTo}\n- **Low:** ${low}\n`
+  const lint = (...entries) => {
+    writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': entries.join('\n') })
+    const file = decisionsFile(dir)
+    writeFileSync(file.replace(/\.md$/, '.published.json'), JSON.stringify({ link: '#50', hash: createHash('sha256').update(readFileSync(file)).digest('hex'), entries: {} }))
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final']).stdout
+  }
+
+  // When the two are filed in one issue, in two, and one on an important criterion
+  const clean = lint(entry(1, 'AC-12.2', '#74'), entry(2, 'AC-12.2', '#74'))
+  const apart = lint(entry(1, 'AC-12.2', '#74'), entry(2, 'AC-12.3', '#75'))
+  const important = lint(entry(1, 'AC-12.1', '#74'), entry(2, 'AC-12.2', '#74'))
+
+  // Then the first is clean and says of each low criterion what has no test and what was filed, and the others are named
+  assert.match(clean, /clean\.\nmarked low, for the report and the PR to list, each by its id:\n- AC-12\.2: The heading is blue and bold\n {2}no test: "The heading is blue" \(probe: a heading\), "and bold" \(unpinned: src\/cart\.ts:1\)\n {2}filed, not fixed: CR-1 and CR-2, to #74\n- AC-12\.3: It wobbles\n {2}no test: "It wobbles" \(unpinned: src\/cart\.ts:1\)\n$/)
+  assert.match(apart, /- D-1, D-2: file findings on low criteria in #74 and #75\. All of one sign-off's go in one issue/)
+  assert.match(important, /- D-1: files its finding on AC-12\.1, which the user didn't mark low\. Fix it, or name the low criteria it is about\.\n/)
+})
+
+test('a behaviour of a low criterion the ledger calls MISSING is never filed, and one whose only fault is a test or a boundary may be', () => {
+  // Given issue 12 with a low criterion, and a ledger's finding on it filed in #74
+  const lint = (ledger, finding, proofs = [], ...others) => {
+    const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    const verdicts = ledger.filter(([, , verdict]) => !verdict.startsWith('MET')).length
+    run([['acceptance-ledger', 'ledger.jsonl', String(verdicts)]], [['AL-1', 'acceptance-ledger', finding, 'Add it.', 'DEFERRED: #74 — the heading — D-1'], ...others], dir)
+    ledgerTranscript(dir, 'ledger.jsonl', ledger)
+    if (proofs.length) withLedger(dir, proofs)
+    writeFiles(dir, {
+      'issue.md': '- [ ] [low] The heading is blue and bold\n',
+      '.git/skrymer-ai/decisions/12.md': '## D-1: Fix it?\n\n- **Finding:** x\n- **Decided:** left\n- **Why:** looks\n- **Other options:** fix\n- **Commit:** none\n- **Undo:** fix it\n- **Left to:** #74\n- **Low:** AC-12.1\n',
+    })
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout
+  }
+  const blue = (verdict) => ['AC-1.a', 'The heading is blue', verdict]
+  const bold = (verdict) => ['AC-1.b', 'and bold', verdict]
+
+  // When it is undelivered, named by its row and not, wrong at its boundary beside another row that is undelivered or in words that say missing, and a test that proved nothing
+  const named = lint([blue('MET (probe: a heading)'), bold('MISSING')], 'AC-1.b: nothing makes it bold.')
+  const unnamed = lint([blue('MET (probe: a heading)'), bold('MISSING')], 'Nothing makes the heading bold.')
+  const partial = lint([blue('MISSING'), bold('PARTIAL')], 'AC-1.b: a heading of 400 letters is not bold.', [], ['AL-2', 'acceptance-ledger', 'AC-1.a: nothing makes it blue.', 'Add it.', 'Dismissed: the theme does'])
+  const worded = lint([blue('MET (probe: a heading)'), bold('PARTIAL: missing on a heading of 400 letters')], 'AC-1.b: a heading of 400 letters is not bold.')
+  const green = lint([blue('MET (test: the heading is blue)'), bold('MET (probe: a heading)')], 'AC-1.a: its test passes under its mutation.', [['acceptance-ledger', 'AC-1.a', 'MISSING → AL-1']])
+
+  // Then only the undelivered one is refused, saying what to do
+  for (const each of [named, unnamed]) assert.match(each, /- D-1: files AL-1, and the ledger calls AC-1\.b MISSING\. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test\. Fix it, and take the decision out with decisions\.mjs drop D-1\./)
+  const wayOut = / If the finding is of another row, name that row's id in it\./
+  assert.match(unnamed, wayOut)
+  assert.doesNotMatch(named, wayOut)
+  for (const each of [partial, worded, green]) assert.match(each, /, clean\.\n/)
 })
 
 /** A project in a sign-off, its pack in a scratch folder that names the reviewer's transcript by a link, as Claude Code does. */

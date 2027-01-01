@@ -44,6 +44,11 @@ A charter is one session's mission, in the session-based exploratory testing for
 Derive at least one charter from the diff for each screen or flow it changes, before you drive
 any. A charter that restates an acceptance criterion is wasted, since the walk-through owns it.
 
+Your brief may name criteria the user marked important. Aim at least one charter at the behaviour or the data
+behind each: what would lose it, double it or show it to the wrong person, beyond what the criterion says. Where
+none can be driven, say why under "Not chartered". A criterion it names as low needs none. Pick the others from
+the diff as always, behaviour no criterion covers included, and report what you find on a low one like any finding.
+
 **Build no copy of the code under test**, in another language or on its own, to run data through: what it does
 says nothing about the app, and the next tester would build it again. A calculation, a parser or a merge with more kinds of
 input than its examples cover belongs in a random test of the real code. Where the diff holds one with no such test
@@ -98,7 +103,7 @@ early or no longer fits the screen says nothing about the app: drive the charter
    whether a finding is a bug in the diff or behaviour no one has specified. The conductor and
    the user decide that.
 3. **Blocked**: each `blocked` charter and what stopped it, as printed.
-4. **Not chartered**: any area of the diff, or claim, you wrote no charter for, and why, and each rule over many
+4. **Not chartered**: any area of the diff, claim or important criterion you wrote no charter for, and why, and each rule over many
    inputs that has no random test. The sign-off takes that one as a finding.
 
 A run where every charter passed is a complete and valued answer, if every note names what was
