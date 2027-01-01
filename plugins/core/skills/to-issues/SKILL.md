@@ -33,7 +33,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 
 For each slice that adds or changes what a screen, an endpoint, a job or a rule over data does, draft its states as [the states reference](../../reference/states.md) says. Draft too the choices a slice raises that a user or a caller would notice, as that reference says, such as an existing test it changes. A refactor has none.
 
-Draft which criteria are important or low, as that reference's *What matters most* says, and put criteria of different levels in slices of their own where they could ship apart.
+Draft which criteria are important or low, as that reference's *What matters most* says, and put criteria of different levels in slices of their own where they could ship apart. A refactor's are normal, and raise no question.
 
 ### 4. Quiz the user
 
