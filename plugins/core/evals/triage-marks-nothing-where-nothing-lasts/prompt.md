@@ -6,4 +6,4 @@ timeout_seconds: 600
 allowed_tools: [Read, Glob, Grep, Skill, Write, Edit, Bash, WebSearch, WebFetch]
 ---
 
-/core:triage Triage `.scratch/ledger/issues/01-entry-list.md`. Apply your recommendation without asking me. I haven't read it myself, so I'll look at what you wrote later.
+/core:triage Triage `.scratch/ledger/issues/01-entry-date.md`. Apply your recommendation without asking me. I haven't read it myself, so I'll look at what you wrote later.

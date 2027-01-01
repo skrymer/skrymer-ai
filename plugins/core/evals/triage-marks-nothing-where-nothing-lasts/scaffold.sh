@@ -32,12 +32,11 @@ test('an entry goes at the end of the ledger', () => {
   assert.deepEqual(withEntry([{ ref: 'a' }], { ref: 'b' }), [{ ref: 'a' }, { ref: 'b' }])
 })
 JS
-cat > .scratch/ledger/issues/01-entry-list.md <<'MD'
-# Sort the list of entries by reference
+cat > .scratch/ledger/issues/01-entry-date.md <<'MD'
+# Show an entry's date in words
 
 Status: needs-triage
 
-The treasurer reads the Ledger in the order it was typed in. Add `byReference(ledger)` to `src/ledger.mjs`, which
-returns the entries sorted by their bank reference for the page that lists them. Only that page uses it, and it
-writes nothing.
+The page that lists the Ledger shows a date as it is stored, `2026-03-03`. Add `shownDate(date)` to `src/ledger.mjs`,
+which returns that text as `3 Mar 2026`. Only that page uses it. What is stored stays as it is.
 MD
