@@ -170,12 +170,12 @@ Every finding is fixed, or carries a reason it isn't, a ruling of the user or a 
 - **A finding that needs a decision doesn't wait for the user.** Take the option you recommend, log it
   for their review and go on, by [references/decisions.md](references/decisions.md). Read it before you
   put any question to them, one they asked for too: it quotes the finding word for word from its agent's
-  report, and says what each option ships compared with the default branch.
-
+  report, and says what each option ships against the default branch.
+- **A rare fault in a `[low]` criterion is filed, not fixed**, by that file.
 - **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
   user's ruling quotes their words from the issue, and an item they didn't name is a decision of its own.
 - **Quote every source a dismissal cites as it stands when you write it**: the ADR, the other
-  issue's scope, the precedent on the default branch. Never a handoff or a prototype.
+  issue's scope, the precedent on the default branch. Never a handoff or prototype.
 - **A dismissal resting on behaviour that was claimed but never reproduced doesn't hold.** Stage
   the behaviour in the cheapest fake-backed test and cite its run. Only when no test can stage it
   and the plan runs a break-it tester, write the row's resolution as `CLAIM: <the claim>`, which the resolutions pass leaves open.
@@ -209,7 +209,7 @@ Every finding is fixed, or carries a reason it isn't, a ruling of the user or a 
 - **A design finding is fixed by a refactor, which keeps behaviour, so it has no red.** Commit the
   refactor on its own, run the touched tests, save their output, and write
   `REFACTORED: <commit> — check <log path>`. It edits no test's assertion: a refactor that needs
-  one changed behaviour, and is fixed red-first like any other finding.
+  one changed behaviour, and is fixed red-first like any finding.
 - **The pack copies, it does not recount.** A figure is the saved output's own summary line, whole.
   A row says withdrawn or superseded only once that edit is made.
 - **Save every other red as it fails**, with `git rev-parse HEAD` and `git status --short` beside
@@ -227,7 +227,7 @@ Audit or mine nothing before it is loaded; a push is refused until it is.
 
 Emit the summary in [references/report-template.md](references/report-template.md): one line per
 gate in core's order, the agents under the step that launched them,
-the check, the push, the conformance check, and the retro.
+the check, the push, the conformance check and the retro.
 
 ## Rules
 
@@ -236,5 +236,5 @@ the check, the push, the conformance check, and the retro.
 - **A mid-sign-off handoff passes findings and every remedy on, never verdicts.**
 - Between gates, run the touched tests, not the suites. The `check` runs before the first
   agent and before the commit.
-- Why the order and the fixed core are what they are:
+- Why the order and the core are fixed:
   [references/rationale.md](references/rationale.md).
