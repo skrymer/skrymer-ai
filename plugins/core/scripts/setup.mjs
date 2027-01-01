@@ -42,7 +42,7 @@ import { versionIn } from './versions.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
-import { MACHINE_HEADING, machineNeeds, missingCommands, projectPluginAt } from './machine.mjs'
+import { MACHINE_HEADING, machineNeeds, missingCommands, projectPluginAt, tempInMemory } from './machine.mjs'
 import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
@@ -1880,7 +1880,7 @@ async function plan(projectDir) {
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
-  const suggested = []
+  const suggested = tempInMemory()
   // A pack whose app runs in no container, such as a desktop app's shell, takes the roots beside it, under its folder's parent, out of containers.
   const shells = listed.flatMap(({ pack, roots }) => (packs.find(({ name }) => name === pack)?.fragment.containerless ? roots : []))
   const containerlessAt = (root) => shells.some((shell) => [dirname(shell)].some((parent) => parent === '.' || root === parent || root.startsWith(`${parent}/`)))

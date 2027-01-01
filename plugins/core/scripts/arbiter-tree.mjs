@@ -5,8 +5,8 @@
  *
  *   node arbiter-tree.mjs --commit <sha>
  *
- * It writes `git archive`'s export of the commit, from the repo's top, into a fresh directory under
- * the system's temp dir and prints the directory's path. The export holds the commit's tracked
+ * It writes `git archive`'s export of the commit, from the repo's top, into a fresh directory of
+ * its own (working-copy.mjs) and prints the directory's path. The export holds the commit's tracked
  * files only, with no git dir, so no git command run in it reaches the repo's history, and it sits
  * outside the repo, so nothing beside it is the checkout. The arbiter's brief names it as its tree
  * (`brief.mjs blind-arbiter --commit <sha> --slot tree=<dir>`), and `transcript.mjs check` rejects
@@ -14,12 +14,12 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { treePrefix } from './arbiter-bounds.mjs'
+import { workingCopy } from './working-copy.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 
@@ -36,8 +36,8 @@ function main(argv, projectDir) {
   const commit = resolved.stdout.trim()
   // Archived from the repo's top, so a run from a subfolder still exports the whole commit, and
   // through a file, so a large repo is never held in memory.
-  const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-archive-'))
-  const tree = mkdtempSync(join(tmpdir(), treePrefix(commit)))
+  const scratch = workingCopy('skrymer-ai-archive-')
+  const tree = workingCopy(treePrefix(commit))
   try {
     const tar = join(scratch, 'tree.tar')
     const archive = run('git', ['archive', '--format=tar', '-o', tar, commit])

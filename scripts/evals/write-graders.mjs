@@ -28,7 +28,7 @@ const PART = String.raw`(?:'(?:[^"\\']|\\.)*'|\\"(?:(?!\\")${CHAR})*\\"|(?!\\n|\
 const WORD = String.raw`(?:(?<!\w)|(?<=\\[nt]))`
 const QUOTE = String.raw`(?:\\"|')`
 /** What a path may start with before the part the table names. A variable there mostly holds a temp folder with a copy to break. */
-const LEAD = String.raw`(?!\$(?!\{?PWD\b)|/tmp/)[^\s"'\\;|&<>()]*`
+const LEAD = String.raw`(?!\$(?!\{?PWD\b)|/(?:var/)?tmp/)[^\s"'\\;|&<>()]*`
 
 let names = 0
 /** Where a shell command writes a file whose path matches [path]. */
