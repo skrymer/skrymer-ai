@@ -1652,15 +1652,19 @@ test('a behaviour of a low criterion the ledger calls MISSING is never filed, an
   const blue = (verdict) => ['AC-1.a', 'The heading is blue', verdict]
   const bold = (verdict) => ['AC-1.b', 'and bold', verdict]
 
-  // When it is undelivered, named by its row and not, wrong at its boundary beside another row that is undelivered, and a test that proved nothing
+  // When it is undelivered, named by its row and not, wrong at its boundary beside another row that is undelivered or in words that say missing, and a test that proved nothing
   const named = lint([blue('MET (probe: a heading)'), bold('MISSING')], 'AC-1.b: nothing makes it bold.')
   const unnamed = lint([blue('MET (probe: a heading)'), bold('MISSING')], 'Nothing makes the heading bold.')
   const partial = lint([blue('MISSING'), bold('PARTIAL')], 'AC-1.b: a heading of 400 letters is not bold.', [], ['AL-2', 'acceptance-ledger', 'AC-1.a: nothing makes it blue.', 'Add it.', 'Dismissed: the theme does'])
+  const worded = lint([blue('MET (probe: a heading)'), bold('PARTIAL: missing on a heading of 400 letters')], 'AC-1.b: a heading of 400 letters is not bold.')
   const green = lint([blue('MET (test: the heading is blue)'), bold('MET (probe: a heading)')], 'AC-1.a: its test passes under its mutation.', [['acceptance-ledger', 'AC-1.a', 'MISSING → AL-1']])
 
   // Then only the undelivered one is refused, saying what to do
-  for (const each of [named, unnamed]) assert.match(each, /- D-1: files AL-1, and the ledger calls AC-1\.b MISSING\. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test\. Fix it, and take the decision out with decisions\.mjs drop D-1\.\n/)
-  for (const each of [partial, green]) assert.match(each, /, clean\.\n/)
+  for (const each of [named, unnamed]) assert.match(each, /- D-1: files AL-1, and the ledger calls AC-1\.b MISSING\. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test\. Fix it, and take the decision out with decisions\.mjs drop D-1\./)
+  const wayOut = / If the finding is of another row, name that row's id in it\./
+  assert.match(unnamed, wayOut)
+  assert.doesNotMatch(named, wayOut)
+  for (const each of [partial, worded, green]) assert.match(each, /, clean\.\n/)
 })
 
 /** A project in a sign-off, its pack in a scratch folder that names the reviewer's transcript by a link, as Claude Code does. */

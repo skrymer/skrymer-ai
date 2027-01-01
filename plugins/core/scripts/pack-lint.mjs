@@ -375,7 +375,7 @@ function undelivered(filed, { asked, reports, rows }) {
       const judged = judgedRows(reports.get(row.agent), asked)
       const named = judged.filter((each) => new RegExp(String.raw`(?<![\w-])${each.id.replace('.', '\\.')}(?!\w|\.\w)`).test(row.finding))
       const missing = (named.length ? named : judged.filter(({ criterion }) => criteria.includes(criterion))).filter(({ verdict }) => /^\W*missing\b/i.test(verdict))
-      return missing.length ? [`${id}: files ${row.id}, and the ledger calls ${missing.map((each) => each.id).join(' and ')} MISSING. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test. Fix it, and take the decision out with decisions.mjs drop ${id}.`] : []
+      return missing.length ? [`${id}: files ${row.id}, and the ledger calls ${missing.map((each) => each.id).join(' and ')} MISSING. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test. Fix it, and take the decision out with decisions.mjs drop ${id}.${named.length ? '' : ' If the finding is of another row, name that row\'s id in it.'}`] : []
     })
   )
 }
