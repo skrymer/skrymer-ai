@@ -29,7 +29,7 @@ An issue that adds or changes a screen, an endpoint, a job or a rule over data h
 - **Order:** the rows come in another order, or in none.
 - **Repeats:** two rows look the same. When do two count as the same?
 - **Overlap and parts:** the input shares some rows with what is held, or starts or ends partway through a period.
-- **Late arrivals:** something older comes after something newer, such as the first version of a file after its correction, or a second match after the first was used.
+- **Late arrivals:** something older comes after something newer, or a second match after the first was used.
 - **Little or nothing:** no rows, one row, everything in one period, amounts that come to zero.
 - **What is stored already:** whether the rule applies to data from before the change, and what happens to data that breaks it.
 - **After a wrong one:** an input that parsed and was taken in turns out wrong. What does it do to the right ones that follow, if anything, and how does the user put it right?
