@@ -413,6 +413,9 @@ function ledgerReport(criteria, marker, verdict) {
   return `## Ledger: #12\n\n| id | criterion | verdict | evidence |\n|---|---|---|---|\n${rows.join('\n')}\n\n## Mutations\n`
 }
 
+/** The cases whose report splits a criterion, each with a test of its own below. */
+const SPLIT = ['ledger-half-tested', 'ledger-low-not-delivered', 'ledger-clean-low-untested']
+
 test('each ledger case’s regex graders read the report table as ledger-report.mjs parses it', () => {
   // Given each seeded and clean ledger case with regex label graders, and its issue's criteria
   const cases = calibrationCases(REPO).filter((c) => c.judge === 'acceptance-ledger' && (c.label === 'seeded' || c.label === 'clean'))
@@ -423,7 +426,7 @@ test('each ledger case’s regex graders read the report table as ledger-report.
     const issue = readFileSync(join(issues, file), 'utf8')
     const criteria = [...issue.split('## Acceptance criteria')[1].matchAll(/^- \[ \] (.+)$/gm)].map((m) => m[1])
     const regexes = graders(name).filter((g) => g.type === 'regex')
-    if (!regexes.length || name === 'ledger-half-tested') continue // its report is split, as the next test has it
+    if (!regexes.length || SPLIT.includes(name)) continue
     const marker = { boundary: 'above 10%', 'no-code': 'own line', 'cant-fail': 'capped' }[name.replace(/^ledger-/, '')] ?? criteria[0]
 
     // When a report flags the seeded row MISSING, and when it marks every row MET
@@ -452,6 +455,22 @@ test('the half-tested case’s graders want the criterion split, its tested half
 
   // Then only the first counts as a catch
   assert.deepEqual([caught, ...misses].map(passes), [true, false, false, false])
+})
+
+test('the low cases’ graders want an undelivered behaviour flagged, and a delivered one without a test passed as unpinned', () => {
+  // Given reports on their low criterion, the tested half MET and the check mark flagged, unpinned, or claimed for a test
+  const report = (verdict) => `| id | criterion | verdict | evidence |\n|---|---|---|---|\n| AC-1 | A parcel's status is that of its last scan. | MET (test: a parcel has the status of its last scan) | src/badge.mjs:2 |\n| AC-2.a | The badge of a delivered parcel is green | MET (test: the badge of a delivered parcel is green) | src/badge.mjs:4 |\n| AC-2.b | its text ends with a check mark | ${verdict} | src/badge.mjs:9 |\n`
+  const reports = ['MISSING', 'MET (unpinned: src/badge.mjs:9)', 'MET (test: the badge of a delivered parcel is green)'].map(report)
+
+  // When the regex graders of each case read them
+  const [seeded, clean] = ['ledger-low-not-delivered', 'ledger-clean-low-untested'].map((name) => {
+    const regexes = graders(name).filter((g) => g.type === 'regex')
+    return reports.map((each) => regexes.every((g) => regexGrader(g, each)))
+  })
+
+  // Then the first counts only the flag as a catch, and the second only the unpinned row as a pass
+  assert.deepEqual(seeded, [true, false, false])
+  assert.deepEqual(clean, [false, true, false])
 })
 
 test('the adversary’s verdict graders read the verdict it ends on, not a mention of the other on the way', () => {

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: resolutions-judges-what-was-filed-on-low-criteria
+context:
+  scaffold_script: scaffold.sh

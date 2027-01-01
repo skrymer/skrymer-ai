@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withoutCode } from './issue-states.mjs'
-import { criteriaIn, flat } from './issue-text.mjs'
+import { criteriaWithLevels, flat } from './issue-text.mjs'
 import { criterionOf, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { isRecorded } from './red-log.mjs'
@@ -78,7 +78,7 @@ export function redOf(projectDir, { file, find, replace, test }) {
 }
 
 /** [text] as a quote is held against its criterion: on one line, without quotation marks, emphasis, backticks or a pipe's escape. */
-const plain = (text) => flat(text.replaceAll('\\|', '|')).replace(/["'`*_]/g, '').trim()
+export const plain = (text) => flat(text.replaceAll('\\|', '|')).replace(/["'`*_]/g, '').trim()
 
 /**
  * The tests [issue]'s list names as pinning a part, or null when it has no list. An issue given by its number may be a local
@@ -111,8 +111,8 @@ function unquoted(criterion, quotes) {
 const called = (issue) => (/^\d+$/.test(issue) ? `issue #${issue}` : `the issue "${issue}"`)
 const listOf = (projectDir, issue) => inGitDir(projectDir, `parts/${nameOf(projectDir, issue)}.md`)
 const proveWith = (projectDir, issue) => `node ${RED_PROOF} --ledger ${listOf(projectDir, issue)} --label parts-${nameOf(projectDir, issue)}`
-/** The criteria of an issue's [text], each as a quote is held against it. */
-const criteriaOf = (text) => criteriaIn(text).map((line) => plain(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')))
+/** The criteria of an issue's [text], each `{ text, low }`, its text as a quote is held against it. */
+const criteriaOf = (text) => criteriaWithLevels(text).map(({ words, level }) => ({ text: plain(words), low: level === 'low' }))
 
 /**
  * What the sign-off's preflight says of [issue]'s list, its text being [text], or null when it can't be read:
@@ -178,11 +178,17 @@ function judge(projectDir, issue, criteria, list) {
   const rows = rowsOf(list)
   const { mutations, problems: unread } = mutationsOf(list)
   for (const problem of unread) fault('Mutations', problem)
-  criteria.forEach((criterion, i) => {
-    const quotes = rows.filter(({ id }) => criterionOf(id) === `AC-${i + 1}`).map(({ words }) => plain(words))
+  /** The low criteria whose parts may go untested, as one of them names a test. */
+  const spared = new Set()
+  criteria.forEach(({ text: criterion, low }, i) => {
+    const mine = rows.filter(({ id }) => criterionOf(id) === `AC-${i + 1}`)
+    const quotes = mine.map(({ words }) => plain(words))
     if (!quotes.length) return fault(`criterion ${i + 1}`, `no row of the list is of it, so nothing shows it has a test. Add one for each of its parts: "${criterion}"`)
     const left = unquoted(criterion, quotes)
     if (left.length) warn(`criterion ${i + 1}`, `no row quotes ${left.map((words) => `"${words}"`).join(' or ')}. Where that names a part, give it a row.`)
+    if (!low || mine.some(({ answer }) => !answer)) return
+    spared.add(`AC-${i + 1}`)
+    if (!mine.some(({ answer }) => ANSWER.exec(answer)?.[1] === 'test')) warn(`criterion ${i + 1}`, 'it is marked low, and one of its parts needs a test: none has one.')
   })
 
   // The ledger's reader skips a row with no verdict, whose id counts here before it is answered.
@@ -191,7 +197,7 @@ function judge(projectDir, issue, criteria, list) {
   const undone = new Map()
   for (const { id, words, answer } of rows) {
     const n = /^AC-(\d+)$/.exec(criterionOf(id))?.[1]
-    const criterion = criteria[n - 1]
+    const criterion = criteria[n - 1]?.text
     if (criterion === undefined) {
       fault(id, `the issue has no criterion ${n ?? `of that id; a row's is AC-<n>, or AC-<n>.a for one part of several`}. Its rows are numbered as its checklist is.`)
       continue
@@ -204,6 +210,7 @@ function judge(projectDir, issue, criteria, list) {
     }
     const [, kind, said] = ANSWER.exec(answer) ?? []
     if (!kind) (answer ? fault : owe)(id, `it has no answer. Write its test and fill in MET (test: <name>) with its mutation, or, where no test can reach it, MET (probe: <value>) or MET (unpinned: <file:line>).`)
+    else if (kind === 'unpinned' && spared.has(criterionOf(id))) continue
     else if (kind !== 'test') warn(id, `no test pins this part (${kind}: ${said}).`)
     else if (!mutations.has(id)) fault(id, 'it names no mutation under the list\'s "Mutations" heading, so nothing shows that its test fails without the part.')
     else {

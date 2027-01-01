@@ -45,7 +45,8 @@ says so and gives the sign-off's own cost from the run summary.
 
 The marks line lists every important and every low criterion, as the plan prints them, or reads
 `marks  none of the 6 criteria is marked`, so the user sees one that is missing or mistyped. The PR lists the
-low ones too, by id.
+low ones too, by id. Under it, say for each low criterion which of its behaviours have no test and which findings were filed on it, as the last pack lint
+prints them, never as passed: `AC-12.6  no test: "and bold" · filed, not fixed: CR-4, to #74`.
 
 The weakening line counts the tests the check listed, across its runs, each with where it is and
 how its row was resolved, or reads `weakening  ✅ no existing test weakened`. It runs in every

@@ -54,21 +54,21 @@ export function wasAsked(projectDir) {
 }
 
 /**
- * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree }…] }`, one for
+ * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree, closing }…] }`, one for
  * each tree it was briefed on: its rounds. A judge briefed twice on the same files, as one rejected for
  * its transcript is, ran one round. A line is appended for each, never the file rewritten, as the briefs of
  * one batch render side by side.
  */
 export function roundsOf(projectDir) {
   const judges = {}
-  for (const { judge, name, commit, tree } of logged(projectDir)) {
-    if (judge && !(judges[judge] ??= []).some((round) => round.tree === tree)) judges[judge].push({ name, commit, tree })
+  for (const { judge, name, commit, tree, closing } of logged(projectDir)) {
+    if (judge && !(judges[judge] ??= []).some((round) => round.tree === tree)) judges[judge].push({ name, commit, tree, ...(closing && { closing }) })
   }
   return judges
 }
 
-/** Records that [judge]'s brief [name] was rendered for [commit], with the folder it may write its [inputs] in, if any. */
-export const saveRound = (projectDir, judge, name, commit, inputs) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim(), ...(inputs && { inputs }) })
+/** Records that [judge]'s brief [name] was rendered for [commit], with the folder it may write its [inputs] in, if any, and whether it is the code reviewer's [closing] review. */
+export const saveRound = (projectDir, judge, name, commit, inputs, closing) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim(), ...(inputs && { inputs }), ...(closing && { closing }) })
 
 /** Each time [judge] was launched in this sign-off, oldest first, `{ name, commit, inputs }`: one for each label, on the commit it first had, two on the same files included. */
 export function launchesOf(projectDir, judge) {

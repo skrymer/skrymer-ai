@@ -39,6 +39,10 @@ One question, asked once per behaviour a criterion names: does this diff deliver
 3. Read each criterion at the boundary it implies, not at its happy path. "Refuses a value over
    the cap" is delivered at the cap, not near it. The value at the cap is no row of its own: the row
    that states the cap answers for it, and isn't MET while that value is wrong or untested.
+   **A criterion your brief lists as low needs one row with a test.** Its rows are split and judged like
+   any other's, and a behaviour the diff doesn't deliver is MISSING. Once one of its rows is MET (test),
+   each other that is delivered may be MET (unpinned), also where a test could pin it. Where none has a
+   test, one row is MISSING for it.
 4. A criterion saying something no longer exists is checked by search: list the patterns you ran,
    covering every way the code could still express the thing.
 
@@ -48,7 +52,7 @@ Under a heading per issue (`## Ledger: #<n>`), one table, `| id | criterion | ve
 in the issue's order. Ids run `AC-1`, `AC-2` and on across every issue
 in the report, never restarting, one per criterion. A criterion of one behaviour has one row. One of
 several has a row for each, `AC-2.a`, `AC-2.b` and on, and none that is only `AC-2`. The criterion
-is quoted verbatim: whole, or in a split row the clause that names its behaviour, word for word, with
+is quoted verbatim, less a mark after its checkbox (`[important]`, `[low]`): whole, or in a split row the clause that names its behaviour, word for word, with
 no emphasis and nothing added. Any `|` in it is written `\|`.
 The verdict is one of the forms below, exactly as written, with nothing else in its cell. The
 evidence cites a file:line, a test name, or both, and says what the verdict asks it to say:
@@ -63,11 +67,12 @@ evidence cites a file:line, a test name, or both, and says what the verdict asks
   substitute: the walk-through runs once, and the row is MISSING.
 - **MET (unpinned: <file:line>)**: delivered, and nothing can pin it: no test reaches it and
   there is nothing to drive. A criterion met by a document, an ADR, a comment or a config line
-  lives here. Say plainly that a regression would be silent.
+  lives here. Say plainly that a regression would be silent. For a low criterion's row, name the one line
+  that delivers it, and by its id each other criterion that line also serves.
 - **PARTIAL**: delivered for the stated case, not at the boundary the criterion implies. Say
   which case is missing.
 - **MISSING**: not delivered: no code at all, code that does not do what the criterion asks, or
-  code a test could pin that none does. Say which of the three. A criterion met by something
+  code a test could pin that none does, unless it is a low criterion's and another of its rows has a test. Say which of the three. A criterion met by something
   produced after this ledger runs (a CI run, a later gate's report) is MISSING with "no evidence
   yet".
 - **UNSOUND**: the criterion as written cannot be satisfied, or the diff answers a different

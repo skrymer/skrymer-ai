@@ -389,3 +389,25 @@ test('the acceptance ledger’s own rows are run though the list proved the same
   assert.equal(status, 0, stdout)
   assert.match(stdout, /red \S+acceptance-ledger-AC-1\.log/)
 })
+
+test('a part of a low criterion may go untested once another part of it has a proved test, and any other criterion’s is still warned of', () => {
+  // Given a list whose second criterion has one part tested and one not, that criterion low, unmarked, and low with neither tested
+  const marked = ISSUE.replace('A cart is emptied', '[low] A cart is emptied')
+  const untested = (row) => [row[0], row[1], 'MET (unpinned: web/cart.mjs:2)']
+  const [low, normal] = [marked, ISSUE].map((issue) => preflight(proved([SUM, SALE, untested(TIMEOUT)], issue)))
+  const none = preflight(proved([SUM, untested(SALE), untested(TIMEOUT)], marked))
+  const open = project(marked)
+  save(open, list(SUM, SALE, TIMEOUT.slice(0, 2)))
+
+  // When the preflight runs for each, and for a low one with a part nobody answered
+  const unanswered = preflight(open)
+
+  // Then the low one with a test is silent, the others are warned of and ready, and an empty answer stops it
+  for (const run of [low, normal, none]) assert.equal(run.status, 0, run.out)
+  assert.deepEqual(said(low), [])
+  assert.match(said(normal).join(), /AC-2\.b: no test pins this part \(unpinned: web\/cart\.mjs:2\)/)
+  assert.equal(said(none).length, 1)
+  assert.match(said(none)[0], /criterion 2: it is marked low, and one of its parts needs a test: none has one\./)
+  assert.equal(unanswered.status, 1)
+  assert.match(said(unanswered).join(), /AC-2\.b: it has no answer/)
+})

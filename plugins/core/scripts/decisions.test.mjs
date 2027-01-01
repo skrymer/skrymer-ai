@@ -1156,3 +1156,12 @@ test('a decision the user overturned leaves no criterion unmet', () => {
   // Then only the other's is
   assert.deepEqual(unmet.map(({ criterion }) => criterion), ['AC-12.2'])
 })
+
+test('a decision that files a finding on low criteria names them by id, and the issue it is left to', () => {
+  // Given one that names both, one with no issue, and one that names a criterion in words
+  // When each is checked
+  // Then only the last two are faulted
+  assert.deepEqual(problemsOf(entry('D-1', { 'Left to': '#74', Low: 'AC-12.3, AC-12.4' })), [])
+  assert.match(problemsOf(entry('D-1', { Low: 'AC-12.3' }))[0], /^D-1: files its finding on a low criterion, and names no follow-up issue/)
+  assert.match(problemsOf(entry('D-1', { 'Left to': '#74', Low: 'the heading' }))[0], /^D-1: its Low reads "the heading"; it is the ids of the low criteria/)
+})

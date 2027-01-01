@@ -40,7 +40,7 @@ What the code could lose of each of an issue's criteria while the rest of the cr
 _Avoid_: taking a proved list as evidence that the criteria are met; telling the acceptance ledger of it.
 
 **Level**:
-What it costs the user when an acceptance criterion is wrong: `important`, `low`, or normal for one with no mark. Written as `[important]` or `[low]` right after the criterion's checkbox, recommended by the agent before the build and confirmed by the user. It counts for the sign-off's size, and is none of the criterion's words.
+What it costs the user when an acceptance criterion is wrong: `important`, `low`, or normal for one with no mark. Written as `[important]` or `[low]` right after the criterion's checkbox, recommended by the agent before the build and confirmed by the user. It counts for the sign-off's size and for how much each of its checks asks of the criterion, and is none of the criterion's words.
 _Avoid_: priority, severity; how hard a criterion is to build; a low one the user never confirmed.
 
 **Verify results file**:

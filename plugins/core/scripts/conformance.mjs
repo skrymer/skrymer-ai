@@ -46,7 +46,9 @@ import { decisionsIn, readDecisions, unmetIn } from './decisions.mjs'
 import { eventsFile, readEvents } from './events.mjs'
 import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
-import { criteriaById, NOT_RESOLVED } from './pack-lint.mjs'
+import { criteriaById, ofLevel } from './criterion-levels.mjs'
+import { trusted } from './issue-text.mjs'
+import { NOT_RESOLVED } from './pack-lint.mjs'
 import { BRANCH_RULE } from './session-ledger.mjs'
 import { unreviewed } from './unreviewed.mjs'
 import { briefedAgents, briefedAs, briefNames, gitPath } from './rendered-briefs.mjs'
@@ -323,7 +325,7 @@ async function requiredArtifacts({ projectDir, issue, common, events, gates, aud
     parts.push(pr === null ? `the source files changed since the last code review (${unread.join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a source file changed since the last code review' : 'the PR, which names each source file changed since the last code review')
     for (const file of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't say that ${file} changed after the last code review`, evidence: [`pack-lint.mjs --final lists it`] })
   }
-  const low = issueFile && existsSync(resolve(projectDir, issueFile)) ? [...criteriaById(projectDir, readFileSync(resolve(projectDir, issueFile), 'utf8'))].filter(([, { level }]) => level === 'low').map(([id]) => id) : []
+  const low = issueFile && existsSync(resolve(projectDir, issueFile)) ? ofLevel(criteriaById(projectDir, trusted(readFileSync(resolve(projectDir, issueFile), 'utf8')).text, issueFile), 'low').map(([id]) => id) : []
   if (low.length) {
     const pr = branch ? openPullRequest(projectDir, branch) : null
     const unnamed = pr === null ? [] : low.filter((id) => !names(pr, id))

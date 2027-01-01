@@ -128,6 +128,7 @@ Where the work has a list of parts, answer each row as its test goes green, and 
 - **A tested part** has the verdict `MET (test: <name>)`, the name in the form your stack's runner selects one test by. Under a `## Mutations` heading at the list's end it has a fenced `json` block of its own, the change that undoes that part and nothing else:
   `{ "id": "AC-2.a", "file": "<path from the repo's top>", "find": "<text on one line, there exactly once>", "replace": "<it undone>" }`
 - **A part no test can reach** has `MET (probe: <the exact value to drive>)`, or `MET (unpinned: <file:line>)` when there is nothing to drive either.
+- **A criterion the user marked `[low]`** needs one part with a test and its red. Its other parts are built all the same, and may have `MET (unpinned: <file:line>)`, the line that delivers it. Prefer the test where it is a line or two.
 
 Then prove the whole list at once with the command the save prints, in place of the one above. It runs only the rows that have no red yet. A row it prints as `MISSING` is a part whose test doesn't notice it gone: the next red.
 

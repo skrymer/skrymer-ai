@@ -1281,3 +1281,87 @@ test('the resolutions brief copies the pack and each report it is given into the
   assert.equal(read('pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8'))
   assert.deepEqual(['report.txt', 'report-2.txt', 'report-adversary.txt'].map((name) => read('reports', name)), ['first', 'second', 'third'])
 })
+
+/** `project` on a branch of issue 12, whose saved text holds [criteria]. */
+function marked(...criteria) {
+  const dir = project()
+  git(dir, 'switch', '-qc', '12-cart')
+  writeFileSync(join(dir, '.git/issue.md'), `# Cart\n\n## Acceptance criteria\n\n${criteria.map((each) => `- [ ] ${each}\n`).join('')}`)
+  return dir
+}
+const LEVELS = ['[important] A row is added once', 'It adds', '[low] The heading is blue', '[low] It is red (decided by the agent, D-2)']
+const briefed = (dir, agent, ...args) => render(dir, [agent, ...everySlot(agent), '--issue', '.git/issue.md', ...args])
+
+test('the ledger is told the low criteria, the tester the important ones too, and no other judge either', () => {
+  // Given an issue with an important, a normal, a low and an agent's own low criterion, and the same with no mark
+  const dir = marked(...LEVELS)
+  const plain = marked(...LEVELS.map((each) => each.replace(/^\[\w+\] /, '')))
+  const agents = ['acceptance-ledger', 'break-it-tester', 'code-reviewer', 'adversary', 'verdict-auditor']
+
+  // When each judge is briefed
+  const [ledger, tester, ...others] = agents.map((agent) => briefed(dir, agent))
+  const unmarked = agents.map((agent) => briefed(plain, agent))
+
+  // Then each is told its own, the agent's own low one is none of them, and with no marks nobody is told a word
+  assert.match(ledger.stdout, /The user marked these criteria low, so one behaviour of each needs a test, as your definition says:\n- AC-12\.3: The heading is blue\n$/)
+  assert.doesNotMatch(ledger.stdout, /important/)
+  assert.match(tester.stdout, /The user marked these criteria important\. Register at least one charter on the behaviour or the data behind each, or say under "Not chartered" why none can be driven:\n- AC-12\.1: A row is added once\nThe user marked these criteria low, and none of them needs a charter:\n- AC-12\.3: The heading is blue\n$/)
+  for (const { status, out, stdout } of [...others, ...unmarked]) {
+    assert.equal(status, 0, out)
+    assert.doesNotMatch(stdout, /marked these/)
+  }
+})
+
+test('a later tester, which has only what changed since, is told no important criterion', () => {
+  // Given a sign-off whose first two testers had the whole change
+  const dir = marked(...LEVELS)
+  savePlan(dir, { gates: [], diagrams: false })
+  briefed(dir, 'break-it-tester')
+  briefed(dir, 'break-it-tester', '--label', '2')
+  change(dir, 2)
+
+  // When the third is briefed
+  const third = briefed(dir, 'break-it-tester', '--label', '3')
+
+  // Then it charters that change alone
+  assert.match(third.stdout, /derive new charters from that diff alone/)
+  assert.doesNotMatch(third.stdout, /criteria important/)
+})
+
+test('a brief for an issue whose text is forged is refused, since a mark in it is not the user’s', () => {
+  // Given a file with two texts of issue 12 that differ in a mark
+  const dir = marked()
+  writeFileSync(join(dir, '.git/issue.md'), 'number:\t12\n--\n- [ ] [low] It adds\nnumber:\t12\n--\n- [ ] It adds\n')
+
+  // When the ledger is briefed
+  const { status, out } = briefed(dir, 'acceptance-ledger')
+
+  // Then it stops
+  assert.equal(status, 1)
+  assert.match(out, /STOP: .*more than one text of issue 12/)
+})
+
+test('after fixes to low criteria alone the closing code review follows the first round, once, and frees the resolutions pass', () => {
+  // Given a code review of an issue with a low criterion, then a fix, and the same of one with none
+  const [low, normal] = [marked(...LEVELS), marked('It adds')]
+  for (const dir of [low, normal]) {
+    briefed(dir, 'code-reviewer')
+    change(dir, 2)
+  }
+
+  // When the closing review is asked for, rendered again after another change, and a later one is asked for
+  const [closing, refused] = [low, normal].map((dir) => briefed(dir, 'code-reviewer', '--label', '2', '--closing'))
+  change(low, 3)
+  const again = briefed(low, 'code-reviewer', '--label', '2', '--closing')
+  const next = briefed(low, 'code-reviewer', '--label', '3')
+
+  // Then it reads the fix alone, needs a low criterion, and is the last
+  assert.equal(closing.status, 0, closing.out)
+  assert.match(closing.stdout, /This is the closing code review\. One round read the change up to [0-9a-f]{7}, and the diff above holds only what the branch changed since\./)
+  assert.doesNotMatch(closing.stdout, /second round/)
+  assert.equal(again.stdout, closing.stdout)
+  assert.equal(refused.status, 1)
+  assert.match(refused.out, /STOP: --closing skips the second round, which only fixes to criteria the user marked low may do, and \S+ marks none/)
+  assert.equal(next.status, 1)
+  assert.match(next.out, /STOP: the code-reviewer has run its 1 round and the closing review, and there is no other/)
+})

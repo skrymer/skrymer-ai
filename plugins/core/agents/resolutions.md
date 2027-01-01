@@ -63,7 +63,10 @@ check is what the per-run slots say: that is yours.
    for a case in any other file, and one that calls a case rare that a user meets in normal use. That last one is to be fixed:
    a file at its limit takes one more fix for an ordinary case, and you ask nobody. Send it to the user only where your brief's line for that
    file names a decision that took it past its limit. A count of changes alone names none. Of what your brief says took a file past
-   it, reject the row where the case that decision names was a rare one, or the ruling doesn't say the change may go in: the author puts the file back as it was before it. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
+   it, reject the row where the case that decision names was a rare one, or the ruling doesn't say the change may go in: the author puts the file back as it was before it. **A finding filed on low criteria is the other exception.** Its entry names them (`Low`) and the issue it is left to, and it
+   may be left unfixed, also where it breaks one of them. Uphold it when all of these hold, and reject it otherwise, to be fixed:
+   only criteria your brief lists as low name the behaviour, it breaks nothing a user meets in normal use, it is no matter of security or lost data,
+   and the fault isn't in code that a criterion not on that list also uses. Behaviour no criterion names is none of theirs. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
    one only if the user's words on the issue answer this question; ending `— D-<n>`, it settles that
    published decision, whose entry holds those words and says whether they overturned it. A row dismissed because someone else should decide or fix it, with
    no entry, hides a decision: reject it. One left to an issue reads `DEFERRED: <issue> — <what is left to it>`,

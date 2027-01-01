@@ -132,3 +132,16 @@ This goes against three things said above, and they still hold where nothing is 
 - *Skipping steps for a fix that only touches styling was declined*, since those fixes broke things. That was the agent's guess about a fix, in a change that also held behaviour that mattered. Here every criterion of the change is low, and the risk list still counts.
 
 **What it may miss.** A change marked low can break something no criterion names. The code review, the ledger and the walk still run, and the adversary, the break-it tester and the sweep don't. An issue that holds one normal criterion gets nothing from its low marks here, so the agent recommends splitting it.
+
+## Amended: a low criterion gets fewer checks, and an important one a charter
+
+The size decides which gates run, and every criterion still got the same from each (#676).
+
+- **The break-it tester aims at least one charter at what is behind each important criterion**, or says why none can be driven. A low one needs none.
+- **A finding on behaviour that only low criteria name, and that breaks no ordinary use, is filed and not fixed.** All of one sign-off's go in one issue. The resolutions pass judges each, and a rejected one is fixed. What concerns security or lost data, code another criterion uses, or behaviour no criterion names is fixed or justified as before.
+- **Fixes to low criteria alone start no second round.** The closing code review comes after the first round instead.
+- **One tested behaviour is enough for a low criterion** ([ADR 0049](0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md)).
+
+Leaving a finding unfixed, and skipping the second round after a fix that only touches styling, were both declined above. Three things differ. The user marked the criterion, before the build, so it isn't the agent's guess about its own fix. The closing code review still reads every fix. And what a fix touches is walked again.
+
+**What it may miss.** What a fix to a low criterion breaks elsewhere is left to that one review and the walk. Whether every fix was to low criteria alone is the conductor's judgement, and no script holds it. The report and the PR name what was left, so the user can see where the marks cost something.

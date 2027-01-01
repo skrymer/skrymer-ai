@@ -45,7 +45,7 @@ export function issueText(projectDir, issue, { kind }, { comments = true } = {})
 export const calledIssue = (issue) => (ISSUE_NUMBER.test(issue) ? `issue #${issue}` : `the issue "${issue}"`)
 
 /** The number of [issue], as the ids of its criteria and a branch's name have it: its own, or the one a local one's file starts with. */
-const numberOf = (issue) => /^0*(\d+)(?:$|\D)/.exec(basename(issue))?.[1] ?? basename(issue, '.md')
+export const numberOf = (issue) => /^0*(\d+)(?:$|\D)/.exec(basename(issue))?.[1] ?? basename(issue, '.md')
 
 /**
  * The issues the change at [projectDir] delivers: those [given], or else those of the [plan] before, and each one the branch names

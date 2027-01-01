@@ -243,7 +243,7 @@ test('a design finding fixed by a refactor cites its commit and the passing chec
 
 /** A ledger transcript in [dir] handing back [rows], each `[id, verdict]`, as the acceptance ledger reports them. */
 function ledgerTranscript(dir, name, rows) {
-  const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${rows.map(([id, verdict]) => `| ${id} | "A criterion." | ${verdict} | src/cart.ts:3 |`).join('\n')}\n\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
+  const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${rows.map((cells) => `| ${cells[0]} | ${cells.length > 2 ? cells[1] : '"A criterion."'} | ${cells.at(-1)} | src/cart.ts:3 |`).join('\n')}\n\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
   writeFileSync(join(dir, name), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })}\n`)
 }
 
@@ -1605,6 +1605,33 @@ test('the final lint prints each criterion marked low for the report and the PR 
   assert.match(close, /clean\.\nmarked low, for the report and the PR to list, each by its id:\n- AC-12\.2: It is blue\n- AC-13\.1: It wobbles\n$/)
   assert.match(before, /clean\.\n$/)
   assert.match(proposed, /each by its id:\n- AC-13\.1: It wobbles\n$/)
+})
+
+test('a finding filed on low criteria names ones the user marked low, all in one issue, and the close lists what each lacks', () => {
+  // Given issue 12 with an important and two low criteria, a ledger that left two behaviours without a test, and decisions
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  const finding = (n) => [`CR-${n}`, 'code-reviewer', 'The heading is cut.', 'Fix it.', `DEFERRED: #74 — the heading — D-${n}`]
+  run([['code-reviewer', 'reviewer.jsonl', '2'], ['acceptance-ledger', 'ledger.jsonl', '0']], [finding(1), finding(2)], dir)
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'A row is kept', 'MET (probe: 3 rows)'], ['AC-2.a', 'The heading is blue', 'MET (probe: a heading)'], ['AC-2.b', 'and bold', 'MET (unpinned: src/cart.ts:1)'], ['AC-3', 'It wobbles', 'MET (unpinned: src/cart.ts:1)']])
+  writeFiles(dir, { 'issue.md': '- [ ] [important] A row is kept\n- [ ] [low] The heading is blue and bold\n- [ ] [low] It wobbles\n' })
+  const entry = (n, low, leftTo) => `## D-${n}: Fix it?\n\n- **Finding:** x\n- **Decided:** left\n- **Why:** looks\n- **Other options:** fix\n- **Commit:** none\n- **Undo:** fix it\n- **Left to:** ${leftTo}\n- **Low:** ${low}\n`
+  const lint = (...entries) => {
+    writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': entries.join('\n') })
+    const file = decisionsFile(dir)
+    writeFileSync(file.replace(/\.md$/, '.published.json'), JSON.stringify({ link: '#50', hash: createHash('sha256').update(readFileSync(file)).digest('hex'), entries: {} }))
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final']).stdout
+  }
+
+  // When the two are filed in one issue, in two, and one on an important criterion
+  const clean = lint(entry(1, 'AC-12.2', '#74'), entry(2, 'AC-12.2', '#74'))
+  const apart = lint(entry(1, 'AC-12.2', '#74'), entry(2, 'AC-12.3', '#75'))
+  const important = lint(entry(1, 'AC-12.1', '#74'), entry(2, 'AC-12.2', '#74'))
+
+  // Then the first is clean and says of each low criterion what has no test and what was filed, and the others are named
+  assert.match(clean, /clean\.\nmarked low, for the report and the PR to list, each by its id:\n- AC-12\.2: The heading is blue and bold\n {2}no test: "The heading is blue" \(probe: a heading\), "and bold" \(unpinned: src\/cart\.ts:1\)\n {2}filed, not fixed: CR-1 and CR-2, to #74\n- AC-12\.3: It wobbles\n {2}no test: "It wobbles" \(unpinned: src\/cart\.ts:1\)\n$/)
+  assert.match(apart, /- D-1, D-2: file findings on low criteria in #74 and #75\. All of one sign-off's go in one issue/)
+  assert.match(important, /- D-1: files its finding on AC-12\.1, which the user didn't mark low\. Fix it, or name the low criteria it is about\.\n/)
 })
 
 /** A project in a sign-off, its pack in a scratch folder that names the reviewer's transcript by a link, as Claude Code does. */

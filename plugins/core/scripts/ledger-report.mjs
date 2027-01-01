@@ -47,13 +47,13 @@ export function ledgerReport(path, { saved = true } = {}) {
 
 const MARKUP = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }
 
-/** Every row of the [report] that gives a verdict, each `{ id, verdict }`, in its order. */
-function verdictsOf(report) {
+/** Every row of the [report] that gives a verdict, each `{ id, words, verdict, evidence }`, `words` being those it quotes of its criterion, in its order. */
+export function verdictsOf(report) {
   const verdicts = []
   for (const line of report.split('\n')) {
     if (!line.trim().startsWith('|')) continue
-    const [id, , verdict = ''] = cells(line)
-    if (VERDICT.test(verdict)) verdicts.push({ id, verdict })
+    const [id, words, verdict = '', evidence = ''] = cells(line)
+    if (VERDICT.test(verdict)) verdicts.push({ id, words, verdict, evidence })
   }
   return verdicts
 }

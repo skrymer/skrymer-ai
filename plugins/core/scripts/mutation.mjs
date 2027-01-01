@@ -425,13 +425,13 @@ function nextName(out, stack, stacks, going) {
   const first = nameOf(stack)
   const others = new Set(stacks.map(nameOf).filter((name) => name !== first))
   const numberOf = (name) => (name === first ? 1 : name.startsWith(`${first}-`) && !others.has(name) && /^\d+$/.test(name.slice(first.length + 1)) ? Number(name.slice(first.length + 1)) : 0)
-  const own = readdirSync(out).filter((file) => /\.(?:log|survivors\.tsv|mutated\.json)$/.test(file) && numberOf(file.replace(/\.(?:log|survivors\.tsv|mutated\.json)$/, '')))
+  const own = readdirSync(out).filter((file) => /\.(?:log|(?:survivors|low)\.tsv|mutated\.json)$/.test(file) && numberOf(file.replace(/\.(?:log|(?:survivors|low)\.tsv|mutated\.json)$/, '')))
   if (!going) {
     // The record goes with the results it stands for.
     for (const file of [...own, `${first}.swept.json`]) rmSync(join(out, file), { force: true })
     return first
   }
-  let next = Math.max(0, ...own.filter((file) => file.endsWith('.tsv')).map((file) => numberOf(file.replace('.survivors.tsv', '')))) + 1
+  let next = Math.max(0, ...own.filter((file) => file.endsWith('.survivors.tsv')).map((file) => numberOf(file.replace('.survivors.tsv', '')))) + 1
   while (others.has(`${first}-${next}`)) next++
   return next === 1 ? first : `${first}-${next}`
 }

@@ -8,7 +8,7 @@ all. A pointer to the saved file is not the brief, since nothing shows the agent
 a launch with anything but the rendered text:
 
 ```
-node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …
+node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] [--closing] --slot <name>=<value> … --slot-file <name>=<file> …
 ```
 
 It prints the brief and saves it in the repo's git dir under `skrymer-ai/sign-off/briefs/`. A
@@ -20,11 +20,13 @@ defaults to HEAD, which is the commit the judging message points at once you've 
 The base is the merge base with origin's default branch; a repo with no origin names it with
 `--base <ref>`. Give every judge `--issue <file>`, the saved text of the issue that the pack lint takes
 too: the brief then lists what the user has ruled on (each `- **Ruling (<date>):** …` line), so no
-judge raises it again.
+judge raises it again. It also tells the ledger, the break-it tester and the resolutions pass which criteria the user marked
+low, and the tester which are important, so never say that in a slot.
 
 **A judge has two rounds, and the adversary one.** A round is a commit it is briefed on, and a brief
 rendered again under the label it had is a relaunch: it keeps its commit and starts none. The renderer adds the commits since the first round to a
-second round's brief, and refuses a third. The break-it tester has no such limit, but from a sign-off's third on its diff is
+second round's brief, and refuses a third. `--closing` makes the code reviewer's second brief its closing review, when
+every fix was to low criteria alone. The break-it tester has no such limit, but from a sign-off's third on its diff is
 what changed since the tester before it, and it derives new charters from that alone.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
