@@ -14,6 +14,9 @@ const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
 const RELEASE = `v${JSON.parse(readFileSync(join(dirname(SETUP), '..', '.claude-plugin', 'plugin.json'), 'utf8')).version}`
 const MARKETPLACE_ENTRY = { source: { source: 'github', repo: 'skrymer/skrymer-ai', ref: RELEASE } }
 
+// The plan suggests moving Claude Code's temp folder on a machine that holds it in memory, so each run of setup here has it moved.
+process.env.CLAUDE_CODE_TMPDIR = '/var/tmp'
+
 /** The step by hand setup names for a react root in a project with no Playwright config. */
 const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
 const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'

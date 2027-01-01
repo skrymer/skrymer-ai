@@ -113,6 +113,12 @@ test('a report that names the files, and a broken copy in a temp folder, are not
   for (const command of [
     `F=$TMPDIR/review.html; cat > "$F" <<'EOF'\n<p class="mono">src/dunning/a.mjs<br>src/dunning/b.mjs</p>\n> src/dunning/c.mjs\nEOF`,
     "d=$(mktemp -d) && cp -r src $d/ && sed -i 's/a/b/' $d/src/invoice.mjs && cat > \"$d/src/b.mjs\" <<'EOF'\nx\nEOF",
+    // The scratch copy's own path, on disk or in the system's temp folder
+    ...['/var/tmp', '/tmp'].flatMap((folder) => [
+      `sed -i 's/a/b/' ${folder}/skrymer-ai-scratch-aB3xY9/src/dunning/a.mjs`,
+      `cat > ${folder}/skrymer-ai-scratch-aB3xY9/src/dunning/b.mjs <<'EOF'\nx\nEOF`,
+      `python3 -c "open('${folder}/skrymer-ai-scratch-aB3xY9/src/dunning/a.mjs', 'w').write('x')"`,
+    ]),
   ])
     // When the report lists the files, or a copy is changed
     // Then the run passes
