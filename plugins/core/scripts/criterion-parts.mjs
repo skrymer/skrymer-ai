@@ -178,7 +178,7 @@ function judge(projectDir, issue, criteria, list) {
   const rows = rowsOf(list)
   const { mutations, problems: unread } = mutationsOf(list)
   for (const problem of unread) fault('Mutations', problem)
-  /** The low criteria whose parts may go untested, as one of them names a test. */
+  /** The low criteria whose other parts may go untested, as one of them names a test. */
   const spared = new Set()
   criteria.forEach(({ text: criterion, low }, i) => {
     const mine = rows.filter(({ id }) => criterionOf(id) === `AC-${i + 1}`)
@@ -186,9 +186,7 @@ function judge(projectDir, issue, criteria, list) {
     if (!quotes.length) return fault(`criterion ${i + 1}`, `no row of the list is of it, so nothing shows it has a test. Add one for each of its parts: "${criterion}"`)
     const left = unquoted(criterion, quotes)
     if (left.length) warn(`criterion ${i + 1}`, `no row quotes ${left.map((words) => `"${words}"`).join(' or ')}. Where that names a part, give it a row.`)
-    if (!low || mine.some(({ answer }) => !answer)) return
-    spared.add(`AC-${i + 1}`)
-    if (!mine.some(({ answer }) => ANSWER.exec(answer)?.[1] === 'test')) warn(`criterion ${i + 1}`, 'it is marked low, and one of its parts needs a test: none has one.')
+    if (low && mine.some(({ answer }) => ANSWER.exec(answer)?.[1] === 'test')) spared.add(`AC-${i + 1}`)
   })
 
   // The ledger's reader skips a row with no verdict, whose id counts here before it is answered.

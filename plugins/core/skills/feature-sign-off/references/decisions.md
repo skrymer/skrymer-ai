@@ -21,7 +21,7 @@ A sign-off that waits for an answer can stand still for a day over a question wh
 
 **A finding on criteria the user marked `[low]` is filed, not fixed**, when it breaks nothing a user meets in normal use. The plan lists those criteria.
 
-- **Fix it, or justify it as any other**, when it breaks ordinary use, when a criterion with another level names the behaviour or none does, when the code is also used by such a criterion, and always when it is about security or lost data. A behaviour of a low criterion that the ledger calls MISSING because nothing delivers it is fixed too.
+- **Fix it, or justify it as any other**, when it breaks ordinary use, when a criterion with another level names the behaviour or none does, when the code is also used by such a criterion, and always when it is about security or lost data. So is a behaviour of a low criterion that the ledger calls MISSING, which the pack lint refuses to see filed: it is built, or gets the criterion's one test.
 - **File one issue for the whole sign-off**, with each such finding in it, and each survivor `low-survivors.mjs` left out of triage, by its line. That issue asks for what is left, so it holds enough to act on.
 - **Log each** with `- **Left to:** #74` and `- **Low:** AC-42.3`, naming the low criteria it is about, and end its row `DEFERRED: #74 — <what is left> — D-3`. The resolutions pass judges whether it may be left, and one it rejects is fixed.
 

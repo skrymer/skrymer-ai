@@ -406,8 +406,25 @@ test('a part of a low criterion may go untested once another part of it has a pr
   for (const run of [low, normal, none]) assert.equal(run.status, 0, run.out)
   assert.deepEqual(said(low), [])
   assert.match(said(normal).join(), /AC-2\.b: no test pins this part \(unpinned: web\/cart\.mjs:2\)/)
-  assert.equal(said(none).length, 1)
-  assert.match(said(none)[0], /criterion 2: it is marked low, and one of its parts needs a test: none has one\./)
+  assert.equal(said(none).length, 2)
+  for (const [i, id] of ['AC-2\\.a', 'AC-2\\.b'].entries()) assert.match(said(none)[i], new RegExp(`${id}: no test pins this part \\(unpinned: web/cart\\.mjs:2\\)`))
   assert.equal(unanswered.status, 1)
   assert.match(said(unanswered).join(), /AC-2\.b: it has no answer/)
+})
+
+test('the one test a low criterion has is proved as any other is, with its mutation and its recorded red', () => {
+  // Given a low criterion with one tested part, whose test has no mutation, and one never proved
+  const marked = ISSUE.replace('A cart is emptied', '[low] A cart is emptied')
+  const untested = [TIMEOUT[0], TIMEOUT[1], 'MET (unpinned: web/cart.mjs:2)']
+  const [bare, unproved] = [project(marked), project(marked)]
+  save(bare, list(SUM, SALE.slice(0, 3), untested))
+  save(unproved, list(SUM, SALE, untested))
+
+  // When the preflight runs for each
+  const [noMutation, noRed] = [bare, unproved].map((dir) => preflight(dir))
+
+  // Then both stop on that part
+  assert.deepEqual([noMutation.status, noRed.status], [1, 1])
+  assert.match(said(noMutation).join('\n'), /AC-2\.a: it names no mutation/)
+  assert.match(said(noRed).join('\n'), /AC-2\.a: no red is recorded for "a sale empties the cart"/)
 })

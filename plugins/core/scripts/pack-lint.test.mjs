@@ -1634,6 +1634,35 @@ test('a finding filed on low criteria names ones the user marked low, all in one
   assert.match(important, /- D-1: files its finding on AC-12\.1, which the user didn't mark low\. Fix it, or name the low criteria it is about\.\n/)
 })
 
+test('a behaviour of a low criterion the ledger calls MISSING is never filed, and one whose only fault is a test or a boundary may be', () => {
+  // Given issue 12 with a low criterion, and a ledger's finding on it filed in #74
+  const lint = (ledger, finding, proofs = [], ...others) => {
+    const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    const verdicts = ledger.filter(([, , verdict]) => !verdict.startsWith('MET')).length
+    run([['acceptance-ledger', 'ledger.jsonl', String(verdicts)]], [['AL-1', 'acceptance-ledger', finding, 'Add it.', 'DEFERRED: #74 — the heading — D-1'], ...others], dir)
+    ledgerTranscript(dir, 'ledger.jsonl', ledger)
+    if (proofs.length) withLedger(dir, proofs)
+    writeFiles(dir, {
+      'issue.md': '- [ ] [low] The heading is blue and bold\n',
+      '.git/skrymer-ai/decisions/12.md': '## D-1: Fix it?\n\n- **Finding:** x\n- **Decided:** left\n- **Why:** looks\n- **Other options:** fix\n- **Commit:** none\n- **Undo:** fix it\n- **Left to:** #74\n- **Low:** AC-12.1\n',
+    })
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout
+  }
+  const blue = (verdict) => ['AC-1.a', 'The heading is blue', verdict]
+  const bold = (verdict) => ['AC-1.b', 'and bold', verdict]
+
+  // When it is undelivered, named by its row and not, wrong at its boundary beside another row that is undelivered, and a test that proved nothing
+  const named = lint([blue('MET (probe: a heading)'), bold('MISSING')], 'AC-1.b: nothing makes it bold.')
+  const unnamed = lint([blue('MET (probe: a heading)'), bold('MISSING')], 'Nothing makes the heading bold.')
+  const partial = lint([blue('MISSING'), bold('PARTIAL')], 'AC-1.b: a heading of 400 letters is not bold.', [], ['AL-2', 'acceptance-ledger', 'AC-1.a: nothing makes it blue.', 'Add it.', 'Dismissed: the theme does'])
+  const green = lint([blue('MET (test: the heading is blue)'), bold('MET (probe: a heading)')], 'AC-1.a: its test passes under its mutation.', [['acceptance-ledger', 'AC-1.a', 'MISSING → AL-1']])
+
+  // Then only the undelivered one is refused, saying what to do
+  for (const each of [named, unnamed]) assert.match(each, /- D-1: files AL-1, and the ledger calls AC-1\.b MISSING\. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test\. Fix it, and take the decision out with decisions\.mjs drop D-1\.\n/)
+  for (const each of [partial, green]) assert.match(each, /, clean\.\n/)
+})
+
 /** A project in a sign-off, its pack in a scratch folder that names the reviewer's transcript by a link, as Claude Code does. */
 function signingOff() {
   const dir = gitProject({ 'README.md': 'cart\n' })

@@ -141,7 +141,7 @@ async function main(argv, projectDir) {
   }
   const tree = branch.git('rev-parse', `${commit}^{tree}`)
   const levels = levelsIn(projectDir, values.issue)
-  if (values.closing) mayClose(agent, levels, values.issue)
+  if (values.closing) mayClose(agent, rounds, levels, values.issue)
   const closing = agent === REVIEWER && counted ? await closingReview(projectDir, branch, commit, rounds, tree, values.closing) : null
   const earlier = counted && !closing ? mustHaveRound(agent, rounds, tree) : []
   const launched = testers?.findIndex((each) => each.name === name) ?? -1
@@ -245,7 +245,7 @@ async function closingReview(projectDir, branch, commit, rounds, tree, asked) {
   const at = rounds.findIndex((round) => round.tree === tree)
   const after = at < 0 ? rounds.length : at
   if (at < 0 ? rounds.some(({ closing }) => closing) : rounds[at].closing) return at < 0 ? null : { ...(await changedSince(projectDir, branch, rounds[at - 1].commit, commit)), after }
-  if (after !== (asked && at < 0 ? 1 : ROUNDS_MAX)) return null
+  if (after !== (asked && at < 0 && rounds.length < ROUNDS_MAX ? 1 : ROUNDS_MAX)) return null
   const changed = await changedSince(projectDir, branch, rounds[after - 1].commit, commit)
   return changed.source.length ? { ...changed, after } : null
 }
@@ -261,9 +261,9 @@ function levelsIn(projectDir, issue) {
 }
 
 /** Stops a closing review asked of another [agent], or for an [issue] none of whose [levels] is low. */
-function mayClose(agent, levels, issue) {
+function mayClose(agent, rounds, levels, issue) {
   if (agent !== REVIEWER) throw new Stop(`--closing is the ${REVIEWER}'s closing review; no other judge has one.`)
-  if (!ofLevel(levels, 'low').length) throw new Stop(`--closing skips the second round, which only fixes to criteria the user marked low may do, and ${issue ?? 'no --issue file, which'} marks none. Render the second round.`)
+  if (rounds.length < ROUNDS_MAX && !ofLevel(levels, 'low').length) throw new Stop(`--closing skips the second round, which only fixes to criteria the user marked low may do, and ${issue ?? 'no --issue file, which'} marks none. Render the second round.`)
 }
 
 /** What [agent] is told of the [levels] the user marked the criteria with, nothing where none is marked; a [narrowed] tester has no change to charter the important ones in. */
@@ -271,7 +271,7 @@ function marked(agent, levels, narrowed) {
   const list = (level) => ofLevel(levels, level).map(([id, { words }]) => `- ${id}: ${words}\n`).join('')
   const [important, low] = [list('important'), list('low')]
   const told = {
-    [LEDGER]: ['', 'so one behaviour of each needs a test, as your definition says'],
+    [LEDGER]: ['', 'so a test of one behaviour of each is enough, as your definition says'],
     [TESTER]: [narrowed ? '' : 'The user marked these criteria important. Register at least one charter on the behaviour or the data behind each, or say under "Not chartered" why none can be driven', 'and none of them needs a charter'],
     [RESOLUTIONS]: ['', 'so a finding on them alone may be filed, as your definition says'],
   }[agent]

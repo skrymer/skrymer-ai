@@ -69,11 +69,12 @@ The rule was set beforehand: the building agent does it, unless the fresh one mi
 
 **That is a thin margin.** It is four parts in 315, and all four are one criterion in two runs, a refusal and its message, which the scorer thought could fairly be one part. Without it the two ways tie at two. Both were near the ceiling, so the trial shows that either way finds the parts when it is given the rule and stops there. It doesn't show how a building agent splits late in a long session, on longer issues, or on criteria nobody wrote to be split. The text the fresh agents followed has since gained one clause, that a quote is unbroken, after one list left words out with an ellipsis. The builder's cost includes reading the code, which a build does anyway, and the fresh agent's is all extra: some 25,000 tokens written to the cache and 107,000 read from it.
 
-## Amendment: a low criterion needs one tested behaviour
+## Amendment: one tested behaviour is enough for a low criterion
 
 Each behaviour of a criterion needed a test and a proved red, whatever a fault in it would cost (#676). For a criterion the user marked `[low]` ([ADR 0060](0060-the-sign-off-judges-once-in-one-batch-sizes-itself-to-the-change-and-stops-after-two-rounds.md)), one is enough.
 
-- **It keeps a row for each behaviour**, in the list of parts and in the ledger. One row has a test with a recorded red. The others may read `MET (unpinned: <file:line>)`, which until now meant that nothing could pin them.
-- **Undelivered is still MISSING.** The mark lowers how much is proved, never what is built.
+- **It keeps a row for each behaviour**, in the list of parts and in the ledger. One row has a test with a recorded red, where a test can reach one. The others may read `MET (unpinned: <file:line>)`, which until now meant that nothing could pin them.
+- **Undelivered is still MISSING.** The mark lowers how much is proved, never what is built, and the pack lint refuses a decision that files such a row.
+- **It never asks more of a low criterion than of a normal one.** A row no test can reach is a probe or unpinned in both.
 - **A mutant that survives on the line such a row names isn't triaged.** `low-survivors.mjs` lists it for the follow-up issue, unless a criterion that isn't low uses the line, as far as the ledger's report says: a row cites it, a mutation is on it, or the unpinned row names the criterion. Survivors on the behaviour's other lines are triaged as before, since the row names one line. A use the ledger didn't write down isn't seen.
 - **The report lists the untested behaviours**, by the ledger's rows, never as passed.

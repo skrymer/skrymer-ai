@@ -39,10 +39,11 @@ One question, asked once per behaviour a criterion names: does this diff deliver
 3. Read each criterion at the boundary it implies, not at its happy path. "Refuses a value over
    the cap" is delivered at the cap, not near it. The value at the cap is no row of its own: the row
    that states the cap answers for it, and isn't MET while that value is wrong or untested.
-   **A criterion your brief lists as low needs one row with a test.** Its rows are split and judged like
-   any other's, and a behaviour the diff doesn't deliver is MISSING. Once one of its rows is MET (test),
-   each other that is delivered may be MET (unpinned), also where a test could pin it. Where none has a
-   test, one row is MISSING for it.
+   **For a criterion your brief lists as low, one row with a test is enough.** Its rows are split and judged
+   like any other's, and a behaviour the diff doesn't deliver is MISSING. Once one of its rows is MET (test),
+   each other that is delivered may be MET (unpinned), also where a test could pin it. Where none has a test
+   and a test could pin some of them, one of those is MISSING for it, and the others are MET (unpinned). A row
+   no test can reach is judged as any other criterion's.
 4. A criterion saying something no longer exists is checked by search: list the patterns you ran,
    covering every way the code could still express the thing.
 
@@ -72,7 +73,7 @@ evidence cites a file:line, a test name, or both, and says what the verdict asks
 - **PARTIAL**: delivered for the stated case, not at the boundary the criterion implies. Say
   which case is missing.
 - **MISSING**: not delivered: no code at all, code that does not do what the criterion asks, or
-  code a test could pin that none does, unless it is a low criterion's and another of its rows has a test. Say which of the three. A criterion met by something
+  code a test could pin that none does, unless it is a low criterion's and another of its rows has a test, or is MISSING for want of one. Say which of the three. A criterion met by something
   produced after this ledger runs (a CI run, a later gate's report) is MISSING with "no evidence
   yet".
 - **UNSOUND**: the criterion as written cannot be satisfied, or the diff answers a different

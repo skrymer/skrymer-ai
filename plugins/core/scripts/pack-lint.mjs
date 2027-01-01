@@ -84,7 +84,7 @@
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  *
  * With `--final` a clean lint of a running sign-off also prints each source file changed since the last code review (unreviewed.mjs),
- * and one given the issue each criterion the user marked low.
+ * and one given the issue each criterion the user marked low. A decision may file a finding on those alone, and never a behaviour the ledger calls MISSING.
  *
  * In a running sign-off each lint first copies the pack and the issue's text into the git dir (pack-copy.mjs), a failing
  * one too, and `--no-log` copies nothing. A pack with fewer rows than its copy leaves the copy alone, unless `--replace-copy`.
@@ -332,7 +332,7 @@ async function main(args, projectDir) {
   // An earlier sign-off of the feature may have filed its findings in an issue of its own.
   const filed = filedOnLow(decisions)
   const now = filed.filter(({ id }) => !(published[id] && (since === null || Date.parse(published[id].at) < since)))
-  problems.push(...misfiled(now, new Set(low.map(([id]) => id)), Boolean(issueText)))
+  problems.push(...misfiled(now, new Set(low.map(([id]) => id)), Boolean(issueText)), ...undelivered(now, { asked, reports, rows }))
   if (!issueText) problems.push(...[...new Set(unmet.map(({ id }) => id))].map((id) => `${id}: the criteria it leaves unmet are checked against the issue's text; lint with --issue <file>.`))
   else for (const { criterion, id } of unmet) if (!asked.has(criterion)) problems.push(`${id}: leaves ${criterion} unmet, which is no criterion of ${values.issue}. ${asked.size ? `They are ${[...asked.keys()].join(', ')}.` : 'None can be read there: save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.'}`)
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
@@ -363,6 +363,21 @@ function misfiled(filed, low, read) {
   const issues = [...new Set(filed.map(({ leftTo }) => leftTo))]
   if (issues.length > 1) problems.push(`${filed.map(({ id }) => id).join(', ')}: file findings on low criteria in ${issues.join(' and ')}. All of one sign-off's go in one issue, so the user reads them together.`)
   return problems
+}
+
+/**
+ * The decisions that [filed] a finding of an acceptance ledger's on a behaviour its report calls MISSING: the rows the finding names, or,
+ * where it names none, those of the low criteria it was filed on. A row whose test proved nothing reads MET there, so it is none of these.
+ */
+function undelivered(filed, { asked, reports, rows }) {
+  return filed.flatMap(({ id, criteria }) =>
+    rows.filter(({ agent, resolution }) => reports.get(agent) && LOGGED.exec(resolution)?.[1] === id).flatMap((row) => {
+      const judged = judgedRows(reports.get(row.agent), asked)
+      const named = judged.filter((each) => new RegExp(String.raw`(?<![\w-])${each.id.replace('.', '\\.')}(?!\w|\.\w)`).test(row.finding))
+      const missing = (named.length ? named : judged.filter(({ criterion }) => criteria.includes(criterion))).filter(({ verdict }) => /^\W*missing\b/i.test(verdict))
+      return missing.length ? [`${id}: files ${row.id}, and the ledger calls ${missing.map((each) => each.id).join(' and ')} MISSING. What nothing delivers is built, whatever its level, and a criterion no test pins gets its one test. Fix it, and take the decision out with decisions.mjs drop ${id}.`] : []
+    })
+  )
 }
 
 /** What the close says beside the low criterion [id], of those [asked]: its behaviours with no test, by the last ledger that judged it, and the findings [filed] on it. */
